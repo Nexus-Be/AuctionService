@@ -60,7 +60,19 @@ appsettings*.json
 !.agents/rules/**
 !.agents/skills/
 !.agents/skills/**
-.agents/plan/
+!.agents/plans/
+.agents/plans/*
+!.agents/plans/plan-template.md
+!.agents/notes/
+.agents/notes/*
+!.agents/notes/note-master.template.md
+!.agents/decisions/
+.agents/decisions/*
+!.agents/decisions/decision-template.md
+.agents/docs/
 .agents/history/
 .agents/review/
+.cursor/*
+!.cursor/rules/
+!.cursor/rules/**
 
