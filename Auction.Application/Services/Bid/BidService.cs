@@ -58,6 +58,24 @@ public sealed class BidService : IBidService
     public async Task<PagedData<BidDto>> ListBidderBidsByAuctionAsync(Guid auctionId, Guid bidderId, int page, int pageSize, CancellationToken cancellationToken = default)
         => await ListAuctionBidsInternalAsync(auctionId, bidderId, page, pageSize, cancellationToken);
 
+    public async Task<PagedData<BidDto>> ListSellerBidderBidsByAuctionAsync(
+        Guid sellerId, Guid auctionId, Guid bidderId, int page, int pageSize, CancellationToken cancellationToken = default)
+    {
+        var auctionOwner = await _dbContext.Auctions
+            .AsNoTracking()
+            .Where(a => a.Id == auctionId && !a.IsDeleted)
+            .Select(a => (Guid?)a.SellerId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (auctionOwner is null)
+            throw new EntityNotFoundException("AUCTION_NOT_FOUND", "Auction", auctionId);
+
+        if (auctionOwner.Value != sellerId)
+            throw new DomainException("FORBIDDEN", "Only the seller of this auction can view its bidder history.", 403);
+
+        return await ListAuctionBidsInternalAsync(auctionId, bidderId, page, pageSize, cancellationToken);
+    }
+
     private async Task<PagedData<BidDto>> ListAuctionBidsInternalAsync(Guid auctionId, Guid? bidderId, int page, int pageSize, CancellationToken cancellationToken)
     {
         var (safePage, safePageSize) = PaginationConstants.Normalize(page, pageSize);

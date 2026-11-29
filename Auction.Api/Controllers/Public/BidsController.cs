@@ -51,6 +51,24 @@ public class BidsController : ControllerBase
         return Ok(bids);
     }
 
+    /// <summary>Seller lists all bids placed by a specific bidder in their own auction (newest first).</summary>
+    [HttpGet("~/api/v1/seller/auctions/{auctionId:guid}/bidders/{bidderId:guid}/bids")]
+    [ProducesResponseType(typeof(PagedData<BidDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ListSellerBidderBidsByAuction(
+        [FromRoute] Guid auctionId,
+        [FromRoute] Guid bidderId,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        if (!this.TryGetUserId(out var sellerId, out var errorResult)) return errorResult;
+        if (!this.HasRole("seller"))
+            return this.ForbiddenError("Only seller accounts can access this resource.", "ROLE_NOT_ALLOWED");
+
+        var bids = await _bidService.ListSellerBidderBidsByAuctionAsync(sellerId, auctionId, bidderId, page, pageSize, ct);
+        return Ok(bids);
+    }
+
     /// <summary>Buyer lists their own bids across auctions (newest first).</summary>
     [HttpGet("~/api/v1/me/bids")]
     [ProducesResponseType(typeof(PagedData<MyBidDto>), StatusCodes.Status200OK)]
