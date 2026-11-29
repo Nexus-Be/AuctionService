@@ -13,6 +13,9 @@ public interface IBidService
     /// <summary>Admin/Staff xem lịch sử đặt giá của một bidder cụ thể trong một phiên (mới nhất trước).</summary>
     Task<PagedData<BidDto>> ListBidderBidsByAuctionAsync(Guid auctionId, Guid bidderId, int page, int pageSize, CancellationToken cancellationToken = default);
 
+    /// <summary>Seller xem lịch sử đặt giá của một bidder cụ thể trong chính phiên đấu giá của mình (mới nhất trước).</summary>
+    Task<PagedData<BidDto>> ListSellerBidderBidsByAuctionAsync(Guid sellerId, Guid auctionId, Guid bidderId, int page, int pageSize, CancellationToken cancellationToken = default);
+
     /// <summary>Lấy các lượt đặt giá của một người dùng qua mọi phiên, mới nhất trước.</summary>
     Task<PagedData<MyBidDto>> ListMyBidsAsync(Guid bidderId, int page, int pageSize, CancellationToken cancellationToken = default);
 
