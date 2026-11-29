@@ -577,6 +577,25 @@ public class AuctionsController : ControllerBase
         return Ok(result);
     }
 
+    /// <summary>Admin or Staff lists all auctions a specific bidder has participated in (newest first).</summary>
+    [HttpGet("~/api/v1/admin/bidders/{bidderId:guid}/auctions")]
+    [ProducesResponseType(typeof(PagedData<MyParticipatedAuctionDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ListBidderAuctions(
+        [FromRoute] Guid bidderId,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        [FromQuery] string? participationState = null,
+        [FromQuery] string? status = null,
+        CancellationToken ct = default)
+    {
+        if (!this.TryGetUserId(out _, out var errorResult)) return errorResult;
+        if (!this.HasRole("admin") && !this.HasRole("staff"))
+            return this.ForbiddenError("Only admin or staff accounts can access this resource.", "ROLE_NOT_ALLOWED");
+
+        var result = await _auctionService.ListMyAuctionsAsync(bidderId, page, pageSize, participationState, status, ct);
+        return Ok(result);
+    }
+
     /// <summary>Buyer executes Buy Now to lock the full item price and win the auction immediately.</summary>
     [HttpPost("{id:guid}/buy-now")]
     [ProducesResponseType(typeof(BuyNowResponse), StatusCodes.Status200OK)]

@@ -53,6 +53,12 @@ public sealed class BidService : IBidService
     /// User service lỗi thì hiển thị là người dùng ẩn danh.
     /// </summary>
     public async Task<PagedData<BidDto>> ListBidsByAuctionIdAsync(Guid auctionId, int page, int pageSize, CancellationToken cancellationToken = default)
+        => await ListAuctionBidsInternalAsync(auctionId, bidderId: null, page, pageSize, cancellationToken);
+
+    public async Task<PagedData<BidDto>> ListBidderBidsByAuctionAsync(Guid auctionId, Guid bidderId, int page, int pageSize, CancellationToken cancellationToken = default)
+        => await ListAuctionBidsInternalAsync(auctionId, bidderId, page, pageSize, cancellationToken);
+
+    private async Task<PagedData<BidDto>> ListAuctionBidsInternalAsync(Guid auctionId, Guid? bidderId, int page, int pageSize, CancellationToken cancellationToken)
     {
         var (safePage, safePageSize) = PaginationConstants.Normalize(page, pageSize);
 
@@ -65,6 +71,8 @@ public sealed class BidService : IBidService
         var query = _dbContext.BidHistories
             .AsNoTracking()
             .Where(h => h.AuctionId == auctionId && !h.IsDeleted);
+        if (bidderId is { } bId && bId != Guid.Empty)
+            query = query.Where(h => h.BidderId == bId);
 
         var totalCount = await query.CountAsync(cancellationToken);
 
