@@ -4967,18 +4967,19 @@ public sealed partial class AuctionService : IAuctionService
         // so deposit forfeiture and second-chance offer creation happen without waiting for Commerce's cron.
         if (hasPaymentInput
             && request.PaymentRemainingSeconds == 0
-            && settlement is { OrderId: { } orderId }
+            && settlement is { Status: AuctionSettlementStatus.PendingPayment }
             && auction.AuctionResult?.WinnerId is { } winnerId)
         {
+            var effectiveOrderId = settlement.OrderId ?? Guid.NewGuid();
             await HandlePaymentStatusAsync(
                 auctionId,
                 new SettlementPaymentStatusRequest(
-                    orderId,
+                    effectiveOrderId,
                     winnerId,
                     SettlementPaymentStatus.PaymentTimedOut,
                     null,
                     null,
-                    $"admin-force-timeout:{auctionId:N}:{orderId:N}:{now.ToUnixTimeMilliseconds()}"),
+                    $"admin-force-timeout:{auctionId:N}:{effectiveOrderId:N}:{now.ToUnixTimeMilliseconds()}"),
                 cancellationToken);
         }
 
@@ -5041,6 +5042,49 @@ public sealed partial class AuctionService : IAuctionService
             pendingOffer?.Id,
             pendingOffer?.ExpiresAt,
             now);
+    }
+
+    /// <summary>Buyer (người thắng đang chờ thanh toán) chủ động hủy thanh toán: xử lý như bỏ kèo (tịch thu cọc, trừ uy tín và mời người về nhì).</summary>
+    public async Task<SettlementPaymentStatusResponse> CancelWinnerPaymentAsync(
+        ActorContext actor, Guid auctionId, CancellationToken cancellationToken = default)
+    {
+        if (auctionId == Guid.Empty)
+            throw Invalid("VAL_INVALID_IDENTIFIER", "Auction ID is required.");
+
+        var auction = await _dbContext.Auctions
+            .AsNoTracking()
+            .Include(a => a.AuctionState)
+            .Include(a => a.AuctionResult)
+            .Include(a => a.AuctionSettlement)
+            .FirstOrDefaultAsync(a => a.Id == auctionId && !a.IsDeleted, cancellationToken);
+
+        if (auction?.AuctionState is null)
+            throw NotFound(auctionId);
+
+        var settlement = auction.AuctionSettlement;
+        if (auction.AuctionState.Status != AuctionStatus.Ended
+            || settlement is null
+            || settlement.Status != AuctionSettlementStatus.PendingPayment)
+        {
+            throw new DomainException("AUCTION_NOT_AWAITING_PAYMENT", "This auction is not awaiting winner payment.", 409);
+        }
+
+        var winnerId = auction.AuctionResult?.WinnerId ?? settlement.WinnerId;
+        if (winnerId is null || winnerId.Value != actor.UserId)
+            throw new DomainException("FORBIDDEN", "Only the current winning buyer can cancel payment for this auction.", 403);
+
+        var now = _clock.GetUtcNow();
+        var effectiveOrderId = settlement.OrderId ?? Guid.NewGuid();
+        return await HandlePaymentStatusAsync(
+            auctionId,
+            new SettlementPaymentStatusRequest(
+                effectiveOrderId,
+                winnerId.Value,
+                SettlementPaymentStatus.PaymentTimedOut,
+                null,
+                null,
+                $"buyer-cancel-payment:{auctionId:N}:{winnerId.Value:N}:{now.ToUnixTimeMilliseconds()}"),
+            cancellationToken);
     }
 
     /// <summary>Đổi một dòng dữ liệu phẳng thành AuctionSettlementDto. Tên sản phẩm trống thì trả chuỗi rỗng.</summary>

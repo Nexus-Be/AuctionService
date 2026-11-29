@@ -647,6 +647,19 @@ public class AuctionsController : ControllerBase
         return Ok(result);
     }
 
+    /// <summary>Winning buyer cancels their pending payment (forfeits deposit, records violation, and triggers second-chance offer).</summary>
+    [HttpPost("{id:guid}/cancel-payment")]
+    [ProducesResponseType(typeof(SettlementPaymentStatusResponse), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CancelWinnerPayment([FromRoute] Guid id, CancellationToken ct)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult)) return errorResult;
+        if (!this.HasRole("buyer") && !this.HasRole("seller"))
+            return this.ForbiddenError("Only buyer or seller accounts can cancel auction payment.", "ROLE_NOT_ALLOWED");
+
+        var result = await _auctionService.CancelWinnerPaymentAsync(CreateActor(userId), id, ct);
+        return Ok(result);
+    }
+
     /// <summary>Seller approves selling below reserve price within 12 hours after auction end.</summary>
     [HttpPost("{id:guid}/reserve-approval/accept")]
     [ProducesResponseType(typeof(ReserveApprovalResponse), StatusCodes.Status200OK)]

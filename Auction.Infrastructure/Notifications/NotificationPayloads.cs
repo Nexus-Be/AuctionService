@@ -420,7 +420,7 @@ public static class NotificationPayloads
                 type = "AuctionDeposit",
                 auctionId = n.AuctionId,
                 audience = "buyer",
-                status = "RunnerUpHeld"
+                status = "OnHold"
             }, Json)
         };
     }

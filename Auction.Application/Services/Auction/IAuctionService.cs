@@ -164,4 +164,8 @@ public interface IAuctionService
     /// <summary>Chỉ Admin, và chỉ khi cổng AdminTimeControls mở (môi trường thử): cập nhật các mốc hạn chót sau phiên (duyệt giá sàn 12h, thanh toán 24h, second-chance offer) để test hết hạn.</summary>
     Task<AdminSettlementDeadlinesUpdatedResponse> AdminUpdateSettlementDeadlinesAsync(
         ActorContext actor, Guid auctionId, AdminUpdateSettlementDeadlinesRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Buyer (người thắng đang chờ thanh toán) chủ động hủy thanh toán: tịch thu cọc, trừ uy tín và mời người về nhì.</summary>
+    Task<SettlementPaymentStatusResponse> CancelWinnerPaymentAsync(
+        ActorContext actor, Guid auctionId, CancellationToken cancellationToken = default);
 }
