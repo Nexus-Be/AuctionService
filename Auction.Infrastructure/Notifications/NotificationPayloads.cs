@@ -63,6 +63,7 @@ public static class NotificationPayloads
     public static Guid BuyerBelowReservePendingId(BuyerBelowReservePendingNotification n) => DeterministicGuid($"auction-buyer-below-reserve-pending:{n.AuctionId:N}:{n.BuyerUserId:N}");
     public static Guid BuyerBelowReserveRejectedId(BuyerBelowReserveRejectedNotification n) => DeterministicGuid($"auction-buyer-below-reserve-rejected:{n.AuctionId:N}:{n.BuyerUserId:N}:{n.RejectedAt:O}");
     public static Guid LoserId(Guid auctionId, Guid loserUserId) => DeterministicGuid($"auction-loser:{auctionId:N}:{loserUserId:N}");
+    public static Guid RunnerUpDepositHeldId(RunnerUpDepositHeldNotification n) => DeterministicGuid($"auction-runner-up-held:{n.AuctionId:N}:{n.RunnerUpUserId:N}");
 
     // ------------------------------------------------------------------ bodies
 
@@ -400,6 +401,26 @@ public static class NotificationPayloads
                 auctionId,
                 audience = "buyer",
                 status = "Lost"
+            }, Json)
+        };
+    }
+
+    public static object BuildRunnerUpDepositHeld(RunnerUpDepositHeldNotification n)
+    {
+        var title = CleanTitle(n.AuctionTitle);
+        return new
+        {
+            sourceEventId = RunnerUpDepositHeldId(n),
+            userId = n.RunnerUpUserId,
+            title = "Bạn đang xếp Hạng 2 — Cọc tạm giữ dự phòng 24h",
+            body = $"Rất tiếc bạn chưa thắng phiên \"{title}\" (xếp Hạng 2). Tiền cọc của bạn tạm thời được giữ lại trong 24 giờ dự phòng: nếu người thắng không thanh toán, bạn sẽ được mời mua lại với mức giá bạn đã đặt.",
+            notificationType = "AuctionDeposit",
+            payload = JsonSerializer.Serialize(new
+            {
+                type = "AuctionDeposit",
+                auctionId = n.AuctionId,
+                audience = "buyer",
+                status = "RunnerUpHeld"
             }, Json)
         };
     }

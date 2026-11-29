@@ -73,7 +73,17 @@ public interface INotificationClient
 
     /// <summary>Sends a condolence in-app notification to bidders who participated in the auction but did not win.</summary>
     void NotifyAuctionLosers(AuctionLosersNotification notification);
+
+    /// <summary>Tells the runner-up (rank 2) that they did not win yet and why their deposit is temporarily held for 24h.</summary>
+    void NotifyRunnerUpDepositHeld(RunnerUpDepositHeldNotification notification);
 }
+
+public sealed record RunnerUpDepositHeldNotification(
+    Guid AuctionId,
+    Guid RunnerUpUserId,
+    string? AuctionTitle,
+    DateTimeOffset EndedAt,
+    string? TraceId = null);
 
 public sealed record BuyerBelowReservePendingNotification(
     Guid AuctionId,

@@ -178,6 +178,10 @@ public sealed class NotificationClient : INotificationClient
         }
     }
 
+    public void NotifyRunnerUpDepositHeld(RunnerUpDepositHeldNotification notification) =>
+        Add(NotificationPayloads.InApp, notification.AuctionId, NotificationPayloads.RunnerUpDepositHeldId(notification),
+            NotificationPayloads.BuildRunnerUpDepositHeld(notification), context: null);
+
     private void Add(string kind, Guid auctionId, Guid eventId, object? payload, object? context)
     {
         if (!_options.Enabled)

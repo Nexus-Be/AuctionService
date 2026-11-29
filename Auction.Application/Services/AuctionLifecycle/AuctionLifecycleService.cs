@@ -344,6 +344,11 @@ public sealed class AuctionLifecycleService : IAuctionLifecycleService
                 .Select(b => b.BidderId)
                 .Distinct()
                 .ToListAsync(cancellationToken);
+            if (runnerUpBidderId is { } rId && loserIds.Remove(rId))
+            {
+                _notifications.NotifyRunnerUpDepositHeld(new RunnerUpDepositHeldNotification(
+                    auctionId, rId, auction.SnapshotProductTitle, now));
+            }
             if (loserIds.Count > 0)
             {
                 _notifications.NotifyAuctionLosers(new AuctionLosersNotification(

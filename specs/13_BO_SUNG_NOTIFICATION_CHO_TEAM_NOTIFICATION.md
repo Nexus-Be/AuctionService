@@ -11,4 +11,5 @@ Cả 3 thông báo mới đều gọi qua endpoint có sẵn **`POST /api/v1/not
 | :-: | :--- | :--- | :--- | :--- |
 | 1 | Phiên kết thúc dưới giá sàn | Buyer Hạng 1 | `AuctionWon` | Báo giá của bạn đang thấp hơn giá sàn và đang chờ người bán xác nhận trong 12 giờ. |
 | 2 | Seller từ chối bán dưới giá sàn | Buyer Hạng 1 | `AuctionDeposit` | Báo rõ lý do phiên thất bại là người bán từ chối bán dưới giá sàn và tiền cọc đã hoàn lại. |
-| 3 | Phiên kết thúc có người thắng | Các Buyer không thắng | `AuctionDeposit` | Thông báo chia buồn phiên đã kết thúc, bạn chưa thắng và tiền cọc sẽ được hoàn lại. |
+| 3 | Phiên kết thúc có người thắng | Buyer Hạng 2 (Người về nhì) | `AuctionDeposit` | Chia buồn chưa thắng nhưng báo còn cơ hội mua lại nếu Hạng 1 không thanh toán, giải thích lý do cọc tạm giữ 24h. |
+| 4 | Phiên kết thúc có người thắng | Các Buyer từ Hạng 3 trở xuống | `AuctionDeposit` | Thông báo chia buồn phiên đã kết thúc, bạn chưa thắng và tiền cọc sẽ được hoàn lại. |
