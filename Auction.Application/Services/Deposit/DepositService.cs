@@ -60,7 +60,7 @@ public sealed class DepositService : IDepositService
         var auction = await LoadAuctionForDepositAsync(auctionId, actor.UserId, now, cancellationToken);
 
         var profile = await _users.GetAuctionDepositProfileAsync(actor.UserId, bypassCache: false, cancellationToken);
-        DepositProfileGuard.EnsureCanJoin(profile);
+        DepositProfileGuard.EnsureCanJoin(profile, auction.MinReputationToBid);
 
         var policy = await DepositPolicyReader.ReadAsync(_dbContext, cancellationToken);
         var quote = DepositRules.Calculate(
@@ -134,7 +134,7 @@ public sealed class DepositService : IDepositService
 
         // Fresh facts: the deposit amount depends on reputation and streak, so the cache is skipped here.
         var profile = await _users.GetAuctionDepositProfileAsync(actor.UserId, bypassCache: true, cancellationToken);
-        DepositProfileGuard.EnsureCanJoin(profile);
+        DepositProfileGuard.EnsureCanJoin(profile, auction.MinReputationToBid);
 
         // 4. One deposit per bidder and auction. An existing Authorized or Pending deposit is returned without locking twice.
         var deposit = await _dbContext.AuctionDeposits

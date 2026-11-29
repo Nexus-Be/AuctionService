@@ -9,9 +9,9 @@ public static class DepositProfileGuard
 {
     /// <summary>
     /// An unverified account, a banned account, a deleted account and a bidder under an auction restriction cannot join (deposit or bid).
-    /// Reputation never blocks here: it only changes the size of the deposit.
+    /// An auction can require a minimum bidder reputation.
     /// </summary>
-    public static void EnsureCanJoin(UserAuctionDepositProfile profile)
+    public static void EnsureCanJoin(UserAuctionDepositProfile profile, int minReputation = 0)
     {
         switch (profile.AccountStatus.ToUpperInvariant())
         {
@@ -31,5 +31,7 @@ public static class DepositProfileGuard
                 : "The bidder is restricted from auctions.";
             throw new DomainException("BIDDER_RESTRICTED", message, 403);
         }
+        if ((profile.ReputationScore ?? 0) < minReputation)
+            throw new DomainException("BIDDER_REPUTATION_TOO_LOW", "Bidder reputation is below the auction minimum.", 403);
     }
 }

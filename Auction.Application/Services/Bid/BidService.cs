@@ -209,7 +209,7 @@ public sealed class BidService : IBidService
 
         // 3c. User only supplies facts (cached for a short time): a banned or auction-restricted bidder cannot bid. No answer means no bid.
         var profile = await _users.GetAuctionDepositProfileAsync(actor.UserId, bypassCache: false, cancellationToken);
-        DepositProfileGuard.EnsureCanJoin(profile);
+        DepositProfileGuard.EnsureCanJoin(profile, auction.MinReputationToBid);
 
         // 4. The bidder saw an older version of the auction: someone else bid first.
         if (state.RowVersion != expectedRowVersion)

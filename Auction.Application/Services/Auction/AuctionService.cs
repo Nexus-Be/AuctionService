@@ -21,7 +21,7 @@ using global::Auction.Domain.Exceptions;
 using global::Auction.Domain.Rules;
 using AuctionEntity = global::Auction.Domain.Entities.Auction;
 
-public sealed class AuctionService : IAuctionService
+public sealed partial class AuctionService : IAuctionService
 {
     private const int MaxReasonLength = 1000;
     private const int MaxTitleLength = 500;
@@ -937,7 +937,7 @@ public sealed class AuctionService : IAuctionService
             throw new DomainException("BUY_NOW_NOT_AVAILABLE", "Buy Now is no longer available because bidding has reached the threshold.", 409);
 
         var profile = await _users.GetAuctionDepositProfileAsync(actor.UserId, bypassCache: true, cancellationToken);
-        DepositProfileGuard.EnsureCanJoin(profile);
+        DepositProfileGuard.EnsureCanJoin(profile, auction.MinReputationToBid);
 
         var existingDeposit = await _dbContext.AuctionDeposits
             .FirstOrDefaultAsync(d => d.AuctionId == auctionId && d.BidderId == actor.UserId && !d.IsDeleted, cancellationToken);
@@ -2852,6 +2852,7 @@ public sealed class AuctionService : IAuctionService
                 a.SnapshotProductTitle,
                 a.StartPriceAmount,
                 a.BidStepAmount,
+                a.MinReputationToBid,
                 a.ReservePriceAmount,
                 a.BuyNowPriceAmount,
                 a.ScheduledStartAt,
@@ -2906,7 +2907,7 @@ public sealed class AuctionService : IAuctionService
             HasReservePrice: row.ReservePriceAmount.HasValue,
             IsReserveMet: isReserveMet,
             BuyNowAvailable: buyNowAvailable,
-            LeadingBidderDisplayName: leadingBidderDisplayName);
+            LeadingBidderDisplayName: leadingBidderDisplayName, row.MinReputationToBid);
     }
 
     // ------------------------------------------------------------------ Commands
@@ -2991,31 +2992,32 @@ public sealed class AuctionService : IAuctionService
     {
         var now = _clock.GetUtcNow();
 
+        if (request.ScheduledStartAt is not null || request.ScheduledEndAt is not null)
+            throw Invalid("AUCTION_SCHEDULE_IMMUTABLE", "The seller cannot change the auction schedule.");
+        if (request.MinReputationToBid is < 0 or > 100)
+            throw Invalid("VAL_INVALID_REPUTATION", "Minimum bidder reputation must be between 0 and 100.");
         if (request.StartPriceAmount is null && request.BidStepAmount is null &&
-            request.ScheduledStartAt is null && request.ScheduledEndAt is null &&
-            request.ReservePriceAmount is null && request.BuyNowPriceAmount is null)
+            request.ReservePriceAmount is null && request.BuyNowPriceAmount is null && request.MinReputationToBid is null)
             throw Invalid("VAL_NO_FIELDS_TO_UPDATE", "At least one field must be provided.");
 
         var auction = await LoadForWriteAsync(auctionId, cancellationToken);
         EnsureOwner(auction, actor, "update");
         var state = auction.AuctionState!;
 
-        AuctionRules.EnsureNotStarted(state.Status, auction.ScheduledStartAt, now,
-            "AUCTION_NOT_EDITABLE", "Auction can only be edited before it starts.", 409);
+        if (state.Status != AuctionStatus.PendingApproval)
+            throw new DomainException("AUCTION_NOT_EDITABLE", "Only auctions awaiting approval can be edited.", 409);
 
         var startPrice = request.StartPriceAmount ?? auction.StartPriceAmount;
         var bidStep = request.BidStepAmount ?? auction.BidStepAmount;
         var reservePrice = request.ReservePriceAmount ?? auction.ReservePriceAmount;
         var buyNowPrice = request.BuyNowPriceAmount ?? auction.BuyNowPriceAmount;
-        var start = request.ScheduledStartAt ?? auction.ScheduledStartAt;
-        var end = request.ScheduledEndAt ?? state.ScheduledEndAt;
+        var minReputation = request.MinReputationToBid ?? auction.MinReputationToBid;
 
         // The same checks as when creating the auction.
         AuctionRules.ValidatePrices(startPrice, bidStep);
         AuctionRules.ValidateReserveAndBuyNowPrices(startPrice, reservePrice, buyNowPrice);
         if (request.ReservePriceAmount is not null)
             await EnsureSellerCanSetReservePriceAsync(actor.UserId, request.ReservePriceAmount, now, cancellationToken);
-        AuctionRules.ValidateSchedule(start, end, now);
 
         var oldValues = Snapshot(auction, state.Status);
         var changed = new List<string>();
@@ -3023,19 +3025,16 @@ public sealed class AuctionService : IAuctionService
         if (bidStep != auction.BidStepAmount) changed.Add("bidStepAmount");
         if (reservePrice != auction.ReservePriceAmount) changed.Add("reservePriceAmount");
         if (buyNowPrice != auction.BuyNowPriceAmount) changed.Add("buyNowPriceAmount");
-        if (start != auction.ScheduledStartAt) changed.Add("scheduledStartAt");
-        if (end != state.ScheduledEndAt) changed.Add("scheduledEndAt");
+        if (minReputation != auction.MinReputationToBid) changed.Add("minReputationToBid");
 
         auction.StartPriceAmount = startPrice;
         auction.BidStepAmount = bidStep;
         auction.ReservePriceAmount = reservePrice;
         auction.BuyNowPriceAmount = buyNowPrice;
-        auction.ScheduledStartAt = start;
-        auction.OriginalEndAt = end;
+        auction.MinReputationToBid = minReputation;
         auction.UpdatedAt = now;
         auction.UpdatedBy = actor.UserId;
 
-        state.ScheduledEndAt = end;
         state.UpdatedAt = now;
         state.RowVersion += 1;
 
@@ -4461,6 +4460,7 @@ public sealed class AuctionService : IAuctionService
         skuId = auction.SkuId,
         startPriceAmount = auction.StartPriceAmount,
         bidStepAmount = auction.BidStepAmount,
+        minReputationToBid = auction.MinReputationToBid,
         scheduledStartAt = auction.ScheduledStartAt,
         scheduledEndAt = auction.AuctionState?.ScheduledEndAt ?? auction.OriginalEndAt,
         recreatedFromAuctionId = auction.RecreatedFromAuctionId

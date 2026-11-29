@@ -2,8 +2,10 @@ namespace Auction.Tests;
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Auction.Application.Common;
 using Auction.Application.Common.Models;
 using Auction.Application.Interfaces;
 using Auction.Application.Services.Auction;
@@ -14,6 +16,7 @@ using Auction.Domain.Exceptions;
 using Auction.Infrastructure.Persistence;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Moq;
 using Xunit;
 
@@ -24,15 +27,22 @@ public class AuctionApprovalTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private static (AuctionService Service, AppDbContext Db, Mock<ICatalogSync> CatalogSync) CreateSut(DateTimeOffset now)
+    private static (AuctionService Service, AppDbContext Db, Mock<ICatalogSync> CatalogSync) CreateSut(
+        DateTimeOffset now, DbContextOptions<AppDbContext>? options = null)
     {
-        var options = new DbContextOptionsBuilder<AppDbContext>()
+        options ??= new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"auction-approval-{Guid.NewGuid()}")
             .Options;
         var db = new AppDbContext(options);
 
         var catalog = new Mock<ICatalogClient>();
         var users = new Mock<IUserClient>();
+        users.Setup(client => client.GetPublicInfosAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyCollection<Guid> ids, CancellationToken _) =>
+                ids.ToDictionary(id => id, id => new UserPublicInfo(id, "N***", false)));
+        users.Setup(client => client.GetAuctionDepositProfileAsync(It.IsAny<Guid>(), false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, bool _, CancellationToken _) =>
+                new UserAuctionDepositProfile(id, "ACTIVE", 75, false, 0, false, null, null, null));
         var wallet = new Mock<IWalletClient>();
         var notifier = new Mock<IAuctionNotifier>();
         var notifications = new Mock<INotificationClient>();
@@ -94,32 +104,161 @@ public class AuctionApprovalTests
     }
 
     [Fact]
-    public async Task PendingApproval_PastStartTime_CanBeRescheduledBySellerAndThenApproved()
+    public async Task PendingApproval_SellerCanChangePricesAndMinimumButCannotChangeSchedule()
     {
         var now = new DateTimeOffset(2026, 11, 27, 10, 0, 0, TimeSpan.Zero);
         var (service, db, _) = CreateSut(now);
-        var sellerId = Guid.NewGuid();
-        var adminActor = new ActorContext(Guid.NewGuid(), "trace-1", "127.0.0.1");
-        var sellerActor = new ActorContext(sellerId, "trace-2", "127.0.0.1");
+        var seller = new ActorContext(Guid.NewGuid(), "trace-2", "127.0.0.1");
+        var auction = await SeedPendingAuctionAsync(db, seller.UserId, now.AddMinutes(-10), now.AddHours(2), now);
 
-        // ScheduledStartAt is already in the past because admin reviewed late.
-        var auction = await SeedPendingAuctionAsync(db, sellerId, now.AddMinutes(-10), now.AddHours(2), now);
-
-        var approvePast = () => service.ApproveAuctionAsync(adminActor, auction.Id);
-        (await approvePast.Should().ThrowAsync<DomainException>())
-            .Which.ErrorCode.Should().Be("AUCTION_START_TIME_PASSED");
-
-        // Seller must be able to move the schedule forward without hitting a deadlock.
-        var updated = await service.UpdateAsync(
-            sellerActor,
-            auction.Id,
+        var reschedule = () => service.UpdateAsync(seller, auction.Id,
             new UpdateAuctionRequest(null, null, now.AddHours(1), now.AddHours(3)));
-        updated.Status.Should().Be(AuctionStatus.PendingApproval);
+        (await reschedule.Should().ThrowAsync<DomainException>()).Which.ErrorCode.Should().Be("AUCTION_SCHEDULE_IMMUTABLE");
 
-        // Once rescheduled into the future, admin can approve cleanly.
-        var approved = await service.ApproveAuctionAsync(adminActor, auction.Id);
-        approved.FromStatus.Should().Be(AuctionStatus.PendingApproval);
-        approved.Status.Should().Be(AuctionStatus.Scheduled);
+        var updated = await service.UpdateAsync(seller, auction.Id,
+            new UpdateAuctionRequest(2_000_000, null, null, null, MinReputationToBid: 65));
+        updated.Status.Should().Be(AuctionStatus.PendingApproval);
+        auction.StartPriceAmount.Should().Be(2_000_000);
+        auction.MinReputationToBid.Should().Be(65);
+        auction.ScheduledStartAt.Should().Be(now.AddMinutes(-10));
+        auction.OriginalEndAt.Should().Be(now.AddHours(2));
+
+        var poorReputation = new UserAuctionDepositProfile(Guid.NewGuid(), "ACTIVE", 64, false, 0, false, null, null, null);
+        var join = () => DepositProfileGuard.EnsureCanJoin(poorReputation, auction.MinReputationToBid);
+        join.Should().Throw<DomainException>().Which.ErrorCode.Should().Be("BIDDER_REPUTATION_TOO_LOW");
+    }
+
+    [Fact]
+    public async Task ApprovedAuction_RejectsSellerEditsEvenBeforeStart()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (service, db, _) = CreateSut(now);
+        var seller = new ActorContext(Guid.NewGuid(), "seller-trace", "127.0.0.1");
+        var admin = new ActorContext(Guid.NewGuid(), "admin-trace", "127.0.0.1");
+        var auction = await SeedPendingAuctionAsync(db, seller.UserId, now.AddHours(1), now.AddHours(3), now);
+
+        await service.ApproveAuctionAsync(admin, auction.Id);
+        var update = () => service.UpdateAsync(seller, auction.Id, new UpdateAuctionRequest(2_000_000, null, null, null));
+
+        (await update.Should().ThrowAsync<DomainException>()).Which.ErrorCode.Should().Be("AUCTION_NOT_EDITABLE");
+        auction.StartPriceAmount.Should().Be(1_000_000);
+    }
+
+    [AuctionWorkspacePostgresFact]
+    public async Task SellerEditRacingStaffApproval_RejectsTheStaleWrite()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var connection = Environment.GetEnvironmentVariable("AUCTION_SELLER_WORKSPACE_TEST_DB")
+            ?? throw new InvalidOperationException("A disposable PostgreSQL database is required.");
+        var builder = new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection);
+
+        var (_, db, _) = CreateSut(now, builder.Options);
+        await using var disposableDb = db;
+        await db.Database.EnsureCreatedAsync();
+        var seller = new ActorContext(Guid.NewGuid(), "seller-trace", "127.0.0.1");
+        var staff = new ActorContext(Guid.NewGuid(), "staff-trace", "127.0.0.1");
+        var auction = await SeedPendingAuctionAsync(db, seller.UserId, now.AddHours(1), now.AddHours(3), now);
+
+        builder.AddInterceptors(new TwoAuctionWrites());
+        var (sellerService, sellerDb, _) = CreateSut(now, builder.Options);
+        var (staffService, staffDb, _) = CreateSut(now, builder.Options);
+        await using var disposableSellerDb = sellerDb;
+        await using var disposableStaffDb = staffDb;
+        var conflicts = await Task.WhenAll(
+            ErrorCode(() => sellerService.UpdateAsync(seller, auction.Id, new UpdateAuctionRequest(2_000_000, null, null, null))),
+            ErrorCode(() => staffService.ApproveAuctionAsync(staff, auction.Id)));
+
+        conflicts.Should().ContainSingle(error => error == "CONCURRENT_UPDATE");
+        conflicts.Should().ContainSingle(error => error == null);
+
+        db.ChangeTracker.Clear();
+        var persisted = await db.Auctions.Include(item => item.AuctionState).SingleAsync(item => item.Id == auction.Id);
+        persisted.AuctionState!.Status.Should().Be(conflicts[1] is null ? AuctionStatus.Scheduled : AuctionStatus.PendingApproval);
+        persisted.StartPriceAmount.Should().Be(conflicts[0] is null ? 2_000_000m : 1_000_000m);
+
+        static async Task<string?> ErrorCode(Func<Task> write)
+        {
+            try { await write(); return null; }
+            catch (DomainException error) { return error.ErrorCode; }
+        }
+    }
+
+    private sealed class TwoAuctionWrites : SaveChangesInterceptor
+    {
+        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _arrivals;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _arrivals) == 2) _ready.TrySetResult();
+            await _ready.Task.WaitAsync(TimeSpan.FromSeconds(8), cancellationToken);
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task SellerWorkspace_RanksAcrossPagesAndFiltersBidsWithoutRevealingUsers()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var connection = Environment.GetEnvironmentVariable("AUCTION_SELLER_WORKSPACE_TEST_DB");
+        var options = connection is null ? null : new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection).Options;
+        var (service, db, _) = CreateSut(now, options);
+        await using var disposableDb = db;
+        if (options is not null) await db.Database.EnsureCreatedAsync();
+
+        var seller = Guid.NewGuid();
+        var auction = await SeedPendingAuctionAsync(db, seller, now.AddHours(1), now.AddHours(3), now);
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var third = Guid.NewGuid();
+        var oldKey = AddBid(first, 1, 1000);
+        var runnerUpKey = AddBid(second, 2, 2000);
+        AddBid(third, 3, 2000);
+        var bestKey = AddBid(first, 4, 3000);
+        AddBid(third, 5, 9000, invalidated: true);
+        db.AuctionDeposits.Add(new AuctionDeposit
+        {
+            Id = Guid.NewGuid(), AuctionId = auction.Id, BidderId = second, Amount = 100, RatePercent = 5,
+            PolicyVersion = 1, Status = DepositStatus.Authorized
+        });
+        await db.SaveChangesAsync();
+
+        var rank = await service.ListSellerParticipantsAsync(seller, auction.Id, null, 2, 1, default);
+        var secondPlace = rank.Items.Should().ContainSingle().Subject;
+        secondPlace.Rank.Should().Be(2);
+        secondPlace.BidKey.Should().Be(runnerUpKey);
+        secondPlace.DisplayName.Should().Be("N***");
+        secondPlace.Reputation.Should().Be(75);
+        secondPlace.DepositAmount.Should().Be(100);
+        rank.Pagination.TotalCount.Should().Be(3);
+
+        var targeted = await service.ListSellerParticipantsAsync(seller, auction.Id, oldKey, 1, 1, default);
+        var leader = targeted.Items.Should().ContainSingle().Subject;
+        leader.Rank.Should().Be(1);
+        leader.BidKey.Should().Be(bestKey);
+        leader.BidCount.Should().Be(2);
+
+        var history = await service.ListSellerWorkspaceBidsAsync(seller, auction.Id, oldKey, true, 1, 20, default);
+        history.Items.Select(bid => bid.BidKey).Should().Equal(oldKey, bestKey);
+        var forbidden = () => service.ListSellerParticipantsAsync(Guid.NewGuid(), auction.Id, null, 1, 20, default);
+        (await forbidden.Should().ThrowAsync<DomainException>()).Which.StatusCode.Should().Be(403);
+
+        Guid AddBid(Guid bidder, int sequence, decimal amount, bool invalidated = false)
+        {
+            var id = Guid.NewGuid();
+            var at = now.AddSeconds(sequence);
+            db.Bids.Add(new Bid
+            {
+                Id = id, AuctionId = auction.Id, BidderId = bidder, BidSeq = sequence, Amount = amount, PlacedAt = at
+            });
+            db.BidHistories.Add(new BidHistory
+            {
+                Id = Guid.NewGuid(), AuctionId = auction.Id, BidderId = bidder, BidId = id, SequenceNo = sequence,
+                Amount = amount, PlacedAt = at, IsInvalidated = invalidated
+            });
+            return id;
+        }
     }
 
     [Fact]
@@ -160,5 +299,15 @@ public class AuctionApprovalTests
 
         (await db.ProductOpenAuctions.AnyAsync(p => p.AuctionId == auction.Id)).Should().BeFalse();
         catalogSync.Verify(c => c.UnlockProduct(auction.ProductId, auction.Id), Times.Once);
+    }
+}
+
+
+public sealed class AuctionWorkspacePostgresFactAttribute : FactAttribute
+{
+    public AuctionWorkspacePostgresFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUCTION_SELLER_WORKSPACE_TEST_DB")))
+            Skip = "Set AUCTION_SELLER_WORKSPACE_TEST_DB to a disposable PostgreSQL database.";
     }
 }

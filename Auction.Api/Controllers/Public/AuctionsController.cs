@@ -177,6 +177,36 @@ public class AuctionsController : ControllerBase
         return Ok(result);
     }
 
+    /// <summary>Reads the authenticated seller's auction workspace.</summary>
+    [HttpGet("~/api/v1/seller/auctions/{id:guid}")]
+    public async Task<IActionResult> GetSellerWorkspace([FromRoute] Guid id, CancellationToken ct)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult)) return errorResult;
+        if (!this.EnsureRole("seller", out var roleError)) return roleError;
+        return Ok(await _auctionService.GetSellerWorkspaceAsync(userId, id, ct));
+    }
+
+    /// <summary>Lists ranked bidders for an auction owned by the seller.</summary>
+    [HttpGet("~/api/v1/seller/auctions/{id:guid}/participants")]
+    public async Task<IActionResult> ListSellerParticipants([FromRoute] Guid id, [FromQuery] Guid? bidderKey,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult)) return errorResult;
+        if (!this.EnsureRole("seller", out var roleError)) return roleError;
+        return Ok(await _auctionService.ListSellerParticipantsAsync(userId, id, bidderKey, page, pageSize, ct));
+    }
+
+    /// <summary>Lists chronological bids for an auction owned by the seller.</summary>
+    [HttpGet("~/api/v1/seller/auctions/{id:guid}/bids")]
+    public async Task<IActionResult> ListSellerWorkspaceBids([FromRoute] Guid id, [FromQuery] Guid? bidderKey,
+        [FromQuery] bool oldestFirst = false, [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult)) return errorResult;
+        if (!this.EnsureRole("seller", out var roleError)) return roleError;
+        return Ok(await _auctionService.ListSellerWorkspaceBidsAsync(userId, id, bidderKey, oldestFirst, page, pageSize, ct));
+    }
+
     /// <summary>Seller reads the start, reserve and Buy Now prices of one of their own auctions. The reserve price is never public.</summary>
     [HttpGet("~/api/v1/seller/auctions/{id:guid}/pricing")]
     [ProducesResponseType(typeof(SellerAuctionPricingDto), StatusCodes.Status200OK)]

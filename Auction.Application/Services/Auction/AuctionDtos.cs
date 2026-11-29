@@ -62,7 +62,8 @@ public sealed record AuctionDetailDto(
     bool HasReservePrice = false,
     bool IsReserveMet = true,
     bool BuyNowAvailable = false,
-    string? LeadingBidderDisplayName = null);
+    string? LeadingBidderDisplayName = null,
+    int MinReputationToBid = 0);
 
 public sealed record AuctionStatusHistoryDto(
     Guid HistoryId,

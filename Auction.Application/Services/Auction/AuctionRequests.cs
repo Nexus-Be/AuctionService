@@ -23,7 +23,8 @@ public sealed record UpdateAuctionRequest(
     DateTimeOffset? ScheduledStartAt,
     DateTimeOffset? ScheduledEndAt,
     decimal? ReservePriceAmount = null,
-    decimal? BuyNowPriceAmount = null);
+    decimal? BuyNowPriceAmount = null,
+    int? MinReputationToBid = null);
 
 public sealed record CancelAuctionRequest(string? Reason);
 

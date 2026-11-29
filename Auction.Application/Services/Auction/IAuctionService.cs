@@ -14,6 +14,12 @@ public interface IAuctionService
     Task<PagedData<AuctionSummaryDto>> ListSellerAuctionsAsync(Guid sellerId, int page = 1, int pageSize = 20, string? status = null, CancellationToken cancellationToken = default);
 
     /// <summary>Giá khởi điểm, giá sàn và giá mua ngay của một phiên thuộc chính seller (giá sàn không bao giờ trả công khai).</summary>
+    Task<SellerAuctionWorkspaceDto> GetSellerWorkspaceAsync(Guid sellerId, Guid auctionId, CancellationToken ct);
+    Task<PagedData<SellerAuctionBidDto>> ListSellerWorkspaceBidsAsync(
+        Guid sellerId, Guid auctionId, Guid? bidderKey, bool oldestFirst, int page, int pageSize, CancellationToken ct);
+    Task<PagedData<SellerAuctionParticipantDto>> ListSellerParticipantsAsync(
+        Guid sellerId, Guid auctionId, Guid? bidderKey, int page, int pageSize, CancellationToken ct);
+
     Task<SellerAuctionPricingDto> GetSellerAuctionPricingAsync(Guid sellerId, Guid auctionId, CancellationToken cancellationToken = default);
 
     /// <summary>Lấy danh sách phiên đấu giá mà caller đã tham gia (gom theo từng phiên).</summary>
