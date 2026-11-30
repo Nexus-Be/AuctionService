@@ -2448,17 +2448,12 @@ public sealed partial class AuctionService : IAuctionService
                 auction, orderId, winnerId, isSecondChanceNonPayment, auction.PendingViolationOccurredAt ?? now, cancellationToken);
         }
 
-        // Đã lưu: báo trạng thái mới (Settled hoặc Failed) cho người đang xem phiên. Tạo lời mời thì phiên vẫn Ended nên không báo.
-        // Callback gửi lại đã return ở nhánh idempotent nên không báo trùng.
-        if (offer is null)
-        {
-            // Đã thanh toán thì chưa gọi Catalog: chờ Seller chấp nhận (SellerAccepted) mới chốt bán. Thất bại, hết hạn hoặc huỷ mà không còn bidder kế tiếp thì mở khoá.
-            if (paymentStatus != SettlementPaymentStatus.Paid)
-                _catalogSync.UnlockProduct(auction.ProductId, auctionId);
+        if (offer is null && paymentStatus != SettlementPaymentStatus.Paid)
+            _catalogSync.UnlockProduct(auction.ProductId, auctionId);
 
-            await _notifier.AuctionStatusChangedAsync(
-                auctionId, new AuctionStatusChangedMessage(auctionId, state.Status.ToString(), now), CancellationToken.None);
-        }
+        // An offer changes the result even when the public auction status stays Ended.
+        await _notifier.AuctionStatusChangedAsync(
+            auctionId, new AuctionStatusChangedMessage(auctionId, state.Status.ToString(), now), CancellationToken.None);
 
         return response;
     }
