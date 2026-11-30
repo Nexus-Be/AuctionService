@@ -30,6 +30,17 @@ public class BidsController : ControllerBase
         CancellationToken ct = default)
     {
         var bids = await _bidService.ListBidsByAuctionIdAsync(auctionId, page, pageSize, ct);
+        if (!this.HasRole("admin") && !this.HasRole("staff") && !this.HasRole("seller"))
+        {
+            Guid? currentUserId = this.TryGetUserId(out var uid, out _) ? uid : null;
+            var maskedItems = bids.Items
+                .Select(b => currentUserId.HasValue && b.BidderId == currentUserId.Value
+                    ? b
+                    : b with { BidderId = Guid.Empty })
+                .ToList();
+            return Ok(new PagedData<BidDto>(maskedItems, bids.Pagination));
+        }
+
         return Ok(bids);
     }
 
