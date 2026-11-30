@@ -4870,6 +4870,11 @@ public sealed partial class AuctionService : IAuctionService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
+        await _notifier.AuctionStatusChangedAsync(
+            auction.Id,
+            new AuctionStatusChangedMessage(auction.Id, state.Status.ToString(), now, "ScheduleUpdated"),
+            CancellationToken.None);
+
         return new AdminAuctionScheduleUpdatedResponse(
             auction.Id,
             state.Status,
