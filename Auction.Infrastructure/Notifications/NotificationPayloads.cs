@@ -123,7 +123,8 @@ public static class NotificationPayloads
         winningAmount = n.WinningAmount,
         currency = "VND",
         settledAt = n.SettledAt,
-        paymentDeadline = n.PaymentDeadline
+        paymentDeadline = n.PaymentDeadline,
+        skipEmail = n.SkipEmail ? true : (bool?)null
     };
 
     public static object BuildFailed(AuctionFailedNotification n) => new

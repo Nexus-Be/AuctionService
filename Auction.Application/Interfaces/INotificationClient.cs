@@ -263,7 +263,8 @@ public sealed record AuctionWinnerNotification(
     Guid SellerUserId,
     decimal WinningAmount,
     DateTimeOffset SettledAt,
-    DateTimeOffset PaymentDeadline);
+    DateTimeOffset PaymentDeadline,
+    bool SkipEmail = false);
 
 public sealed record AuctionFailedNotification(
     Guid AuctionId,

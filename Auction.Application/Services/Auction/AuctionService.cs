@@ -3622,7 +3622,7 @@ public sealed partial class AuctionService : IAuctionService
 
         _notifications.NotifyAuctionWinner(new AuctionWinnerNotification(
             auctionId, auction.SnapshotProductTitle, result.Id, offer.BidId,
-            offer.BidderId, auction.SellerId, offer.Amount, now, paymentDeadline));
+            offer.BidderId, auction.SellerId, offer.Amount, now, paymentDeadline, SkipEmail: true));
         _notifications.NotifyAuctionSellerResult(new AuctionSellerResultNotification(
             auctionId, result.Id, auction.SellerId, "WinnerSelected", auction.SnapshotProductTitle,
             now, offer.BidId, offer.BidderId, null, offer.Amount, paymentDeadline, actor.TraceId));
@@ -3893,7 +3893,7 @@ public sealed partial class AuctionService : IAuctionService
 
         _notifications.NotifyAuctionWinner(new AuctionWinnerNotification(
             auctionId, auction.SnapshotProductTitle, result.Id, offer.BidId,
-            offer.BidderId, auction.SellerId, offer.Amount, now, paymentDeadline));
+            offer.BidderId, auction.SellerId, offer.Amount, now, paymentDeadline, SkipEmail: true));
         _notifications.NotifyAuctionSellerResult(new AuctionSellerResultNotification(
             auctionId, result.Id, auction.SellerId, "WinnerSelected", auction.SnapshotProductTitle,
             now, offer.BidId, offer.BidderId, null, offer.Amount, paymentDeadline, actor.TraceId));
