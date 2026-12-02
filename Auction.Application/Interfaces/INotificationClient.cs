@@ -83,7 +83,8 @@ public sealed record RunnerUpDepositHeldNotification(
     Guid RunnerUpUserId,
     string? AuctionTitle,
     DateTimeOffset EndedAt,
-    string? TraceId = null);
+    string? TraceId = null,
+    bool SellerClosed = false);
 
 public sealed record BuyerBelowReservePendingNotification(
     Guid AuctionId,

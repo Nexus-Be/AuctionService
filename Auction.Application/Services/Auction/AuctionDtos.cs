@@ -95,7 +95,8 @@ public sealed record SellerAuctionPricingDto(
 
 public sealed record AuctionResultMyDepositDto(
     DepositStatus Status,
-    decimal Amount);
+    decimal Amount,
+    bool Forfeited = false);
 
 public sealed record AuctionResultSecondChanceDto(
     Guid? OfferId,

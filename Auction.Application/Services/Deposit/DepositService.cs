@@ -985,7 +985,11 @@ public sealed class DepositService : IDepositService
             .Where(d => !d.IsDeleted
                         && !d.NeedsAttention
                         && (d.PendingAction != DepositPendingAction.None || d.ReleasePending)
-                        && (d.NextRetryAt == null || d.NextRetryAt <= now))
+                        && (d.NextRetryAt == null || d.NextRetryAt <= now)
+                        && (d.PendingAction != DepositPendingAction.Capture || d.PendingPurpose != "Forfeit"
+                            || _dbContext.AuctionStates.Any(state => state.AuctionId == d.AuctionId && !state.IsDeleted &&
+                                (state.Status == AuctionStatus.Failed || state.Status == AuctionStatus.Settled ||
+                                 state.Status == AuctionStatus.Cancelled))))
             .OrderBy(d => d.NextRetryAt)
             .Take(limit)
             .ToListAsync(cancellationToken);

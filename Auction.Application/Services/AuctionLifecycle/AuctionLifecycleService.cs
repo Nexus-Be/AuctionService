@@ -206,8 +206,6 @@ public sealed class AuctionLifecycleService : IAuctionLifecycleService
         else
         {
             isBelowReserve = auction.ReservePriceAmount is { } reserve && winningBid.Amount < reserve;
-            if (isBelowReserve)
-                runnerUpBidderId = null; // Below reserve: release Hạng 2+ immediately, hold only Hạng 1 during 12h seller approval.
 
             toStatus = AuctionStatus.Ended;
             reason = isBelowReserve ? "Auction ended below reserve price; awaiting seller approval." : "Auction time expired.";
@@ -276,6 +274,24 @@ public sealed class AuctionLifecycleService : IAuctionLifecycleService
             settlement.SellerApprovalDeadlineAt = sellerApprovalDeadline;
             settlement.UpdatedAt = now;
 
+            if (runnerUpBidderId is { } runnerId)
+            {
+                var runnerUp = topBidders[1];
+                _dbContext.AuctionWinnerOffers.Add(new AuctionWinnerOffer
+                {
+                    Id = Guid.NewGuid(),
+                    AuctionId = auctionId,
+                    BidId = runnerUp.BidId,
+                    BidderId = runnerId,
+                    Amount = runnerUp.Amount,
+                    Status = AuctionWinnerOfferStatus.WaitingForWinner,
+                    OfferedAt = now,
+                    ExpiresAt = paymentDeadline ?? sellerApprovalDeadline!.Value,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+
             if (!isBelowReserve)
             {
                 // Gửi thông báo cho người thắng sau khi kết quả đã được lưu (xem bên dưới).
@@ -338,22 +354,6 @@ public sealed class AuctionLifecycleService : IAuctionLifecycleService
                 auctionId, winnerNotice.ResultId, auction.SellerId, "WinnerSelected", auction.SnapshotProductTitle,
                 now, winnerNotice.WinningBidId, winnerNotice.WinnerUserId, null, winnerNotice.WinningAmount, winnerNotice.PaymentDeadline));
 
-            var loserIds = await _dbContext.Bids
-                .AsNoTracking()
-                .Where(b => b.AuctionId == auctionId && b.BidderId != winnerNotice.WinnerUserId && !b.IsDeleted && b.BidInvalidation == null)
-                .Select(b => b.BidderId)
-                .Distinct()
-                .ToListAsync(cancellationToken);
-            if (runnerUpBidderId is { } rId && loserIds.Remove(rId))
-            {
-                _notifications.NotifyRunnerUpDepositHeld(new RunnerUpDepositHeldNotification(
-                    auctionId, rId, auction.SnapshotProductTitle, now));
-            }
-            if (loserIds.Count > 0)
-            {
-                _notifications.NotifyAuctionLosers(new AuctionLosersNotification(
-                    auctionId, auction.SnapshotProductTitle, loserIds, now));
-            }
         }
         else if (isBelowReserve && winningBid is not null && auction.ReservePriceAmount is { } reservePrice)
         {
@@ -368,6 +368,26 @@ public sealed class AuctionLifecycleService : IAuctionLifecycleService
             _notifications.NotifyAuctionFailed(new AuctionFailedNotification(
                 auctionId, auction.SellerId, auction.SnapshotProductTitle,
                 "Auction ended without a valid bid.", now, null));
+        }
+
+        if (winningBid is not null)
+        {
+            var loserIds = await _dbContext.Bids
+                .AsNoTracking()
+                .Where(b => b.AuctionId == auctionId && b.BidderId != winningBid.BidderId && !b.IsDeleted && b.BidInvalidation == null)
+                .Select(b => b.BidderId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            if (runnerUpBidderId is { } rId && loserIds.Remove(rId))
+            {
+                _notifications.NotifyRunnerUpDepositHeld(new RunnerUpDepositHeldNotification(
+                    auctionId, rId, auction.SnapshotProductTitle, now));
+            }
+            if (loserIds.Count > 0)
+            {
+                _notifications.NotifyAuctionLosers(new AuctionLosersNotification(
+                    auctionId, auction.SnapshotProductTitle, loserIds, now));
+            }
         }
 
         if (!await TrySaveAsync(cancellationToken))
@@ -821,8 +841,18 @@ public sealed class AuctionLifecycleService : IAuctionLifecycleService
             if (openAuction is not null)
                 _dbContext.ProductOpenAuctions.Remove(openAuction);
 
+            var offer = await _dbContext.AuctionWinnerOffers.FirstOrDefaultAsync(o =>
+                o.AuctionId == auction.Id && !o.IsDeleted &&
+                (o.Status == AuctionWinnerOfferStatus.Pending || o.Status == AuctionWinnerOfferStatus.WaitingForWinner), cancellationToken);
+            if (offer is not null)
+            {
+                offer.Status = AuctionWinnerOfferStatus.Expired;
+                offer.UpdatedAt = now;
+            }
+
             var depositsToRelease = await _dbContext.AuctionDeposits
                 .Where(d => d.AuctionId == auction.Id && !d.IsDeleted &&
+                            d.PendingAction != DepositPendingAction.Capture &&
                             (d.Status == DepositStatus.Authorized || d.Status == DepositStatus.Pending))
                 .ToListAsync(cancellationToken);
             foreach (var deposit in depositsToRelease)

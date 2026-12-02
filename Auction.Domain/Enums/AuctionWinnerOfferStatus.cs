@@ -10,5 +10,7 @@ public enum AuctionWinnerOfferStatus
     /// <summary>Bidder đã từ chối lời mời.</summary>
     Declined = 2,
     /// <summary>Lời mời đã hết hạn mà không được chấp nhận.</summary>
-    Expired = 3
+    Expired = 3,
+    WaitingForWinner = 4,
+    SellerClosed = 5
 }

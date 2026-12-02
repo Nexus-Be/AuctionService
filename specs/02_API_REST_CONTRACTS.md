@@ -12,6 +12,10 @@
 * `GET /api/v1/auctions`: Danh sách phiên đấu giá đang hoạt động có phân trang (`page`, `pageSize`).
 * `GET /api/v1/auctions/{id}`: Tra cứu chi tiết phiên đấu giá theo mã định danh `id` (GUID).
 
+* `GET /api/v1/auctions/{id}/result`: Kết quả và trạng thái cọc riêng của người gọi.
+* `POST /api/v1/auctions/{id}/second-chance/decline`: Người về nhì từ chối lời mời đang mở để hoàn cọc. Seller sở hữu phiên có thể tắt chuyển lượt trong lúc chờ người thắng.
+* `POST /api/v1/auctions/{id}/second-chance/accept`: Người về nhì xác nhận sau khi lời mời mở, theo giá bid và cọc của chính họ.
+
 ### 1.2. Đặt giá (`BidsController` — `/api/v1/auctions/{auctionId}/bids`)
 * `GET /api/v1/auctions/{auctionId}/bids`: Lịch sử các lượt đặt giá của một phiên đấu giá.
 

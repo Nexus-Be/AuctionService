@@ -25,7 +25,6 @@ public sealed partial class AuctionService : IAuctionService
 {
     private const int MaxReasonLength = 1000;
     private const int MaxTitleLength = 500;
-    private const int MaxOfferCandidates = 5;
     private const string PolicyConfigKey = "DEFAULT_AUCTION_POLICY";
     private static readonly TimeSpan SettlementIdempotencyLifetime = TimeSpan.FromDays(7);
     private static readonly TimeSpan WinnerPaymentWindow = TimeSpan.FromHours(24);
@@ -1308,6 +1307,8 @@ public sealed partial class AuctionService : IAuctionService
             pendingOffer.UpdatedAt = now;
             settlement.Status = AuctionSettlementStatus.Expired;
             settlement.UpdatedAt = now;
+            auction.AuctionState.UpdatedAt = now;
+            auction.AuctionState.RowVersion += 1;
 
             _dbContext.AddAuditLog(
                 AuditAction.ReserveApprovalAccept, "Auction", auctionId.ToString(),
@@ -1321,6 +1322,8 @@ public sealed partial class AuctionService : IAuctionService
                 auction.SnapshotProductTitle, pendingOffer.Amount, pendingOffer.OfferedAt, pendingOffer.ExpiresAt, actor.TraceId));
 
             await SaveAsync(null, cancellationToken);
+            await _notifier.AuctionStatusChangedAsync(
+                auctionId, new AuctionStatusChangedMessage(auctionId, AuctionStatus.Ended.ToString(), now), CancellationToken.None);
 
             return new ReserveApprovalResponse(
                 auctionId, auction.AuctionState.Status, settlement.Status, pendingOffer.Amount,
@@ -1395,7 +1398,9 @@ public sealed partial class AuctionService : IAuctionService
         settlement.UpdatedAt = now;
 
         var pendingOffer = await _dbContext.AuctionWinnerOffers
-            .FirstOrDefaultAsync(o => o.AuctionId == auctionId && o.Status == AuctionWinnerOfferStatus.Pending && !o.IsDeleted, cancellationToken);
+            .FirstOrDefaultAsync(o => o.AuctionId == auctionId && !o.IsDeleted &&
+                (o.Status == AuctionWinnerOfferStatus.Pending || o.Status == AuctionWinnerOfferStatus.WaitingForWinner), cancellationToken);
+        var isReplacement = pendingOffer?.Status == AuctionWinnerOfferStatus.Pending;
         if (pendingOffer is not null)
         {
             pendingOffer.Status = AuctionWinnerOfferStatus.Expired;
@@ -1471,7 +1476,7 @@ public sealed partial class AuctionService : IAuctionService
             .Where(r => r.AuctionId == auctionId && !r.IsDeleted)
             .Select(r => r.WinnerId)
             .FirstOrDefaultAsync(cancellationToken);
-        if (rejectedWinnerId is { } buyerId)
+        if ((isReplacement ? pendingOffer?.BidderId : rejectedWinnerId) is { } buyerId)
         {
             _notifications.NotifyBuyerBelowReserveRejected(new BuyerBelowReserveRejectedNotification(
                 auctionId, buyerId, auction.SnapshotProductTitle, reason, now, actor.TraceId));
@@ -1974,17 +1979,20 @@ public sealed partial class AuctionService : IAuctionService
             var myDeposit = await _dbContext.AuctionDeposits
                 .AsNoTracking()
                 .Where(d => d.AuctionId == auctionId && d.BidderId == callerUserId.Value && !d.IsDeleted)
-                .Select(d => new { d.Status, d.Amount })
+                .Select(d => new { d.Status, d.Amount, d.PendingPurpose, d.CapturePurpose })
                 .FirstOrDefaultAsync(cancellationToken);
 
             if (myDeposit is not null)
-                myDepositDto = new AuctionResultMyDepositDto(myDeposit.Status, myDeposit.Amount);
+                myDepositDto = new AuctionResultMyDepositDto(myDeposit.Status, myDeposit.Amount,
+                    myDeposit.PendingPurpose == "Forfeit" || myDeposit.CapturePurpose == "Forfeit");
         }
 
         AuctionResultSecondChanceDto? secondChanceDto = null;
         if (offer is not null && canSeeSecondChance)
         {
-            var offerStatusText = offer.Status == AuctionWinnerOfferStatus.Pending ? "Offered" : offer.Status.ToString();
+            var offerStatusText = offer.Status == AuctionWinnerOfferStatus.Pending
+                ? settlement?.Status == AuctionSettlementStatus.AwaitingSellerApproval ? "ApprovalPending" : "Offered"
+                : offer.Status.ToString();
             secondChanceDto = new AuctionResultSecondChanceDto(
                 offer.Id,
                 offer.BidderId,
@@ -2046,7 +2054,11 @@ public sealed partial class AuctionService : IAuctionService
         string statusText;
         if (offer.Status == AuctionWinnerOfferStatus.Pending)
         {
-            statusText = offer.ExpiresAt <= now ? "Expired" : "Offered";
+            var awaitingSeller = await _dbContext.AuctionSettlements.AsNoTracking().AnyAsync(s =>
+                s.AuctionId == auctionId && !s.IsDeleted && s.Status == AuctionSettlementStatus.AwaitingSellerApproval, cancellationToken);
+            statusText = awaitingSeller
+                ? "ApprovalPending"
+                : offer.ExpiresAt <= now ? "Expired" : "Offered";
         }
         else if (offer.Status == AuctionWinnerOfferStatus.Accepted && settlement is not null)
         {
@@ -2231,9 +2243,23 @@ public sealed partial class AuctionService : IAuctionService
         AuctionWinnerOffer? offer = null;
         if (paymentStatus is SettlementPaymentStatus.Expired or SettlementPaymentStatus.PaymentTimedOut or SettlementPaymentStatus.Failed
             && !auction.AuctionSettlement.IsBuyNow
-            && !auction.AuctionSettlement.IsBelowReserve)
+            && !isSecondChanceNonPayment)
         {
             offer = await TryCreateWinnerOfferAsync(auctionId, auction.ProductId, winnerId, now, cancellationToken);
+        }
+
+        if (offer is null)
+        {
+            var waiting = await _dbContext.AuctionWinnerOffers.FirstOrDefaultAsync(
+                o => o.AuctionId == auctionId && !o.IsDeleted &&
+                     o.Status == AuctionWinnerOfferStatus.WaitingForWinner, cancellationToken);
+            if (waiting is not null)
+            {
+                waiting.Status = AuctionWinnerOfferStatus.Expired;
+                waiting.UpdatedAt = now;
+            }
+            if (paymentStatus == SettlementPaymentStatus.Paid)
+                await MarkOtherDepositsForReleaseAsync(auctionId, winnerId, "AUCTION_SETTLED", now, cancellationToken);
         }
 
         var secondChanceNeedsSellerApproval = offer is not null
@@ -2348,8 +2374,9 @@ public sealed partial class AuctionService : IAuctionService
         }
         else
         {
-            // Phiên vẫn Ended và sản phẩm vẫn được giữ cho tới khi bidder kế tiếp phản hồi hoặc lời mời hết hạn.
+            // The waiting runner-up and payment transitions share the auction state concurrency token.
             state.UpdatedAt = now;
+            state.RowVersion += 1;
 
             _dbContext.AddAuditLog(
                 AuditAction.WinnerOfferCreate, "Auction", auctionId.ToString(),
@@ -3447,6 +3474,7 @@ public sealed partial class AuctionService : IAuctionService
     {
         var deposits = await _dbContext.AuctionDeposits
             .Where(d => d.AuctionId == auctionId && !d.IsDeleted && d.BidderId != excludedBidderId &&
+                        d.PendingAction != DepositPendingAction.Capture &&
                         (d.Status == DepositStatus.Authorized || d.Status == DepositStatus.Pending))
             .ToListAsync(cancellationToken);
 
@@ -3702,6 +3730,13 @@ public sealed partial class AuctionService : IAuctionService
         if (offer.BidderId != actor.UserId)
             throw new DomainException("NOT_SECOND_CHANCE_BIDDER", "Only the invited second-chance bidder can respond to this offer.", 403);
 
+        var depositAmount = await _dbContext.AuctionDeposits.AsNoTracking()
+            .Where(d => d.AuctionId == auctionId && d.BidderId == actor.UserId && !d.IsDeleted &&
+                        (d.Status == DepositStatus.Authorized || d.Status == DepositStatus.Captured))
+            .Select(d => (decimal?)d.Amount)
+            .FirstOrDefaultAsync(cancellationToken) ?? 0m;
+        var amountToPay = Math.Max(0m, offer.Amount - depositAmount);
+
         if (offer.Status == AuctionWinnerOfferStatus.Accepted)
         {
             var existingDeadline = auction.AuctionSettlement?.PaymentDeadlineAt ?? offer.RespondedAt?.Add(WinnerPaymentWindow) ?? now.Add(WinnerPaymentWindow);
@@ -3711,12 +3746,12 @@ public sealed partial class AuctionService : IAuctionService
                 "Accepted",
                 existingOrder.HasValue ? "CREATED" : "PENDING",
                 existingOrder,
-                offer.Amount,
+                amountToPay,
                 existingDeadline);
         }
 
-        if (offer.Status == AuctionWinnerOfferStatus.Declined)
-            throw new DomainException("OFFER_ALREADY_RESOLVED", "The second-chance offer has already been declined.", 409);
+        if (offer.Status is AuctionWinnerOfferStatus.WaitingForWinner or AuctionWinnerOfferStatus.Declined or AuctionWinnerOfferStatus.SellerClosed)
+            throw new DomainException("OFFER_ALREADY_RESOLVED", "The second-chance offer is not open for acceptance.", 409);
 
         if (offer.Status == AuctionWinnerOfferStatus.Expired || offer.ExpiresAt <= now)
             throw new DomainException("OFFER_EXPIRED", "The second-chance offer has expired.", 409);
@@ -3724,6 +3759,9 @@ public sealed partial class AuctionService : IAuctionService
         if (auction.AuctionState.Status != AuctionStatus.Ended)
             throw new BusinessRuleValidationException(
                 "INVALID_STATE_TRANSITION", "The auction is not awaiting a second-chance response.", 422);
+
+        if (auction.AuctionSettlement?.Status == AuctionSettlementStatus.AwaitingSellerApproval)
+            throw new DomainException("OFFER_AWAITING_SELLER_APPROVAL", "The offer is awaiting seller approval.", 409);
 
         if (acceptedPrice != offer.Amount)
             throw new BusinessRuleValidationException(
@@ -3791,7 +3829,7 @@ public sealed partial class AuctionService : IAuctionService
             "Accepted",
             "PENDING",
             null,
-            offer.Amount,
+            amountToPay,
             paymentDeadline);
 
         _dbContext.IdempotencyKeys.Add(new IdempotencyKey
@@ -3835,8 +3873,7 @@ public sealed partial class AuctionService : IAuctionService
     }
 
     /// <summary>
-    /// Người về nhì từ chối lời mời mua lại (API 08: POST /api/v1/auctions/{id}/second-chance/decline).
-    /// Phiên chuyển ngay sang Failed, nhả kho ở Catalog và không tính là vi phạm Streak.
+    /// Closes a waiting runner-up slot or declines an active replacement offer.
     /// </summary>
     public async Task<SecondChanceDeclineResponse> DeclineSecondChanceOfferAsync(
         ActorContext actor, Guid auctionId, string? idempotencyKey, DeclineWinnerOfferRequest request,
@@ -3873,6 +3910,7 @@ public sealed partial class AuctionService : IAuctionService
 
         var auction = await _dbContext.Auctions
             .Include(a => a.AuctionState)
+            .Include(a => a.AuctionSettlement)
             .FirstOrDefaultAsync(a => a.Id == auctionId && !a.IsDeleted, cancellationToken);
         if (auction?.AuctionState is null)
             throw NotFound(auctionId);
@@ -3882,17 +3920,64 @@ public sealed partial class AuctionService : IAuctionService
         if (offer is null)
             throw new DomainException("OFFER_NOT_FOUND", "The auction does not have a second-chance offer.", 404);
 
-        if (offer.BidderId != actor.UserId)
-            throw new DomainException("NOT_SECOND_CHANCE_BIDDER", "Only the invited second-chance bidder can respond to this offer.", 403);
+        var isSeller = auction.SellerId == actor.UserId;
+        if (!isSeller && offer.BidderId != actor.UserId)
+            throw new DomainException("NOT_SECOND_CHANCE_BIDDER", "Only the invited bidder or the owner of this auction can respond.", 403);
 
         var state = auction.AuctionState;
-        if (offer.Status == AuctionWinnerOfferStatus.Declined)
+        if (offer.Status is AuctionWinnerOfferStatus.Declined or AuctionWinnerOfferStatus.SellerClosed)
+            return new SecondChanceDeclineResponse(offer.Id, offer.Status.ToString(), state.Status.ToString());
+
+        if (offer.Status == AuctionWinnerOfferStatus.WaitingForWinner && state.Status == AuctionStatus.Ended)
         {
-            return new SecondChanceDeclineResponse(offer.Id, "Declined", state.Status.ToString());
+            if (!isSeller)
+                throw new DomainException("OFFER_ALREADY_RESOLVED", "The second-chance offer is not open for a response.", 409);
+
+            offer.Status = AuctionWinnerOfferStatus.SellerClosed;
+            offer.RespondedAt = now;
+            offer.ResponseReason = reason;
+            offer.UpdatedAt = now;
+            state.UpdatedAt = now;
+            state.RowVersion += 1;
+
+            var deposit = await _dbContext.AuctionDeposits.FirstOrDefaultAsync(
+                d => d.AuctionId == auctionId && d.BidderId == offer.BidderId && !d.IsDeleted &&
+                     d.Status == DepositStatus.Authorized && d.PendingAction == DepositPendingAction.None, cancellationToken);
+            if (deposit is not null)
+            {
+                deposit.Status = DepositStatus.Released;
+                deposit.ReleaseReason = "SECOND_CHANCE_DECLINED";
+                deposit.ReleasePending = true;
+                deposit.PendingAction = DepositPendingAction.Release;
+                deposit.NextRetryAt = now;
+                deposit.UpdatedAt = now;
+                deposit.RowVersion += 1;
+            }
+
+            _dbContext.AddAuditLog(
+                AuditAction.WinnerOfferDecline, "Auction", auctionId.ToString(),
+                newValues: new { offerId = offer.Id, status = offer.Status.ToString(), depositId = deposit?.Id },
+                userId: actor.UserId.ToString(), ipAddress: actor.ClientIp, traceId: actor.TraceId);
+            _notifications.NotifyRunnerUpDepositHeld(new RunnerUpDepositHeldNotification(
+                auctionId, offer.BidderId, auction.SnapshotProductTitle, now, actor.TraceId, SellerClosed: true));
+
+            await SaveAsync(null, cancellationToken);
+            if (deposit is not null)
+                await _deposits.ReleasePendingDepositsForAuctionAsync(auctionId, cancellationToken);
+
+            await _notifier.AuctionStatusChangedAsync(
+                auctionId, new AuctionStatusChangedMessage(auctionId, state.Status.ToString(), now), CancellationToken.None);
+            return new SecondChanceDeclineResponse(offer.Id, offer.Status.ToString(), state.Status.ToString());
         }
+
+        if (isSeller)
+            throw new DomainException("OFFER_ALREADY_RESOLVED", "The seller can only close second chance while waiting for the winning buyer.", 409);
 
         if (offer.Status == AuctionWinnerOfferStatus.Accepted)
             throw new DomainException("OFFER_ALREADY_RESOLVED", "The second-chance offer has already been accepted.", 409);
+
+        if (auction.AuctionSettlement?.Status == AuctionSettlementStatus.AwaitingSellerApproval)
+            throw new DomainException("OFFER_AWAITING_SELLER_APPROVAL", "The offer is awaiting seller approval.", 409);
 
         if (offer.Status == AuctionWinnerOfferStatus.Expired || offer.ExpiresAt <= now)
             throw new DomainException("OFFER_EXPIRED", "The second-chance offer has expired.", 409);
@@ -3985,7 +4070,9 @@ public sealed partial class AuctionService : IAuctionService
 
         var query = _dbContext.AuctionWinnerOffers
             .AsNoTracking()
-            .Where(o => o.BidderId == bidderId && !o.IsDeleted && !o.Auction!.IsDeleted);
+            .Where(o => o.BidderId == bidderId && !o.IsDeleted && !o.Auction!.IsDeleted &&
+                (o.Status != AuctionWinnerOfferStatus.Pending || o.Auction!.AuctionSettlement == null ||
+                 o.Auction.AuctionSettlement.Status != AuctionSettlementStatus.AwaitingSellerApproval));
 
         if (statusFilter is { } filter)
             query = query.Where(o => o.Status == filter);
@@ -4553,6 +4640,9 @@ public sealed partial class AuctionService : IAuctionService
             throw new DomainException(
                 "WINNER_OFFER_NOT_PENDING", "The winner offer was already answered or has expired.", 409);
 
+        if (auction.AuctionSettlement?.Status == AuctionSettlementStatus.AwaitingSellerApproval)
+            throw new DomainException("SELLER_APPROVAL_REQUIRED", "The seller has not approved selling below the reserve price yet.", 409);
+
         if (offer.ExpiresAt <= now)
             throw new DomainException("WINNER_OFFER_EXPIRED", "The winner offer has expired.", 410);
 
@@ -4563,81 +4653,73 @@ public sealed partial class AuctionService : IAuctionService
         return (auction, offer);
     }
 
-    /// <summary>
-    /// Tìm bidder hợp lệ kế tiếp để mời mua thay người thắng trước và thêm lời mời Pending vào DbContext (chưa lưu).
-    /// Mỗi phiên chỉ có một lời mời (chỉ mục unique theo AuctionId), nên phiên đã từng có lời mời thì trả null.
-    /// Người được xét là bidder khác người thắng trước, mỗi người tính bid hợp lệ cao nhất của họ (bằng giá thì bid đến trước), từ cao xuống thấp,
-    /// tối đa MaxOfferCandidates người; người đầu tiên được User service xác nhận còn đủ điều kiện sẽ nhận lời mời theo giá bid đó, hạn phản hồi 24 giờ.
-    /// User service không trả lời thì ném lỗi 503 và không lưu gì, Commerce gửi lại callback với cùng eventId. Không có ai đủ điều kiện thì trả null.
-    /// </summary>
+    /// <summary>Opens the ranked runner-up's offer once, using their highest valid bid.</summary>
     private async Task<AuctionWinnerOffer?> TryCreateWinnerOfferAsync(
         Guid auctionId, Guid productId, Guid previousWinnerId, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var alreadyOffered = await _dbContext.AuctionWinnerOffers
-            .AnyAsync(o => o.AuctionId == auctionId, cancellationToken);
-        if (alreadyOffered)
+        var existing = await _dbContext.AuctionWinnerOffers
+            .FirstOrDefaultAsync(o => o.AuctionId == auctionId, cancellationToken);
+        if (existing is not null && (existing.IsDeleted || existing.Status != AuctionWinnerOfferStatus.WaitingForWinner))
             return null;
 
-        // Kiểm tra sản phẩm bên Catalog vẫn còn hợp lệ (không bị Admin ban/suspend/delete giữa chừng) trước khi mời người về nhì.
+        // Older ended auctions do not have a recorded runner-up. Reconstruct only rank two, even if they are ineligible.
+        var candidate = existing is null
+            ? await _dbContext.BidHistories.AsNoTracking()
+                .Where(h => h.AuctionId == auctionId && !h.IsInvalidated && !h.IsDeleted && h.BidderId != previousWinnerId)
+                .OrderByDescending(h => h.Amount)
+                .ThenBy(h => h.SequenceNo)
+                .Select(h => new { h.BidId, h.BidderId, h.Amount })
+                .FirstOrDefaultAsync(cancellationToken)
+            : new { existing.BidId, existing.BidderId, existing.Amount };
+        if (candidate is null)
+            return null;
+
+        var hasDeposit = await _dbContext.AuctionDeposits.AsNoTracking().AnyAsync(d =>
+            d.AuctionId == auctionId && d.BidderId == candidate.BidderId && !d.IsDeleted &&
+            d.Status == DepositStatus.Authorized && d.PendingAction == DepositPendingAction.None, cancellationToken);
+        if (!hasDeposit)
+            return null;
+
         var productEligibility = await _catalog.CheckProductAuctionEligibilityAsync(
             productId, allowInAuction: true, cancellationToken);
         if (!productEligibility.IsEligible)
             return null;
 
-        var bids = await _dbContext.BidHistories
-            .AsNoTracking()
-            .Where(h => h.AuctionId == auctionId && !h.IsInvalidated && !h.IsDeleted && h.BidderId != previousWinnerId)
-            .OrderByDescending(h => h.Amount)
-            .ThenBy(h => h.SequenceNo)
-            .Select(h => new { h.BidId, h.BidderId, h.Amount })
-            .ToListAsync(cancellationToken);
-
-        var candidates = bids
-            .GroupBy(b => b.BidderId)
-            .Select(g => g.First())
-            .Take(MaxOfferCandidates)
-            .ToList();
-
-        foreach (var candidate in candidates)
+        UserAuctionDepositProfile profile;
+        try
         {
-            // Quy tắc giữ cọc: Người về nhì hợp lệ bắt buộc phải còn cọc Authorized (đang Held) trong phiên.
-            var hasHeldDeposit = await _dbContext.AuctionDeposits
-                .AsNoTracking()
-                .AnyAsync(d => d.AuctionId == auctionId && d.BidderId == candidate.BidderId && !d.IsDeleted && d.Status == DepositStatus.Authorized, cancellationToken);
-            if (!hasHeldDeposit)
-                continue;
-
-            UserAuctionDepositProfile profile;
-            try
-            {
-                profile = await _users.GetAuctionDepositProfileAsync(candidate.BidderId, bypassCache: true, cancellationToken);
-            }
-            catch (DomainException ex) when (ex.StatusCode == 404)
-            {
-                continue;
-            }
-
-            if (!string.Equals(profile.AccountStatus, "ACTIVE", StringComparison.OrdinalIgnoreCase) || profile.IsRestricted)
-                continue;
-
-            var offer = new AuctionWinnerOffer
-            {
-                Id = Guid.NewGuid(),
-                AuctionId = auctionId,
-                BidId = candidate.BidId,
-                BidderId = candidate.BidderId,
-                Amount = candidate.Amount,
-                Status = AuctionWinnerOfferStatus.Pending,
-                OfferedAt = now,
-                ExpiresAt = now.AddHours(AuctionRules.WinnerOfferWindowHours),
-                CreatedAt = now,
-                UpdatedAt = now
-            };
-            _dbContext.AuctionWinnerOffers.Add(offer);
-            return offer;
+            profile = await _users.GetAuctionDepositProfileAsync(candidate.BidderId, bypassCache: true, cancellationToken);
         }
+        catch (DomainException ex) when (ex.StatusCode == 404)
+        {
+            return null;
+        }
+        if (!string.Equals(profile.AccountStatus, "ACTIVE", StringComparison.OrdinalIgnoreCase) || profile.IsRestricted)
+            return null;
 
-        return null;
+        var offer = existing ?? new AuctionWinnerOffer
+        {
+            Id = Guid.NewGuid(),
+            AuctionId = auctionId,
+            BidId = candidate.BidId,
+            BidderId = candidate.BidderId,
+            Amount = candidate.Amount,
+            Status = AuctionWinnerOfferStatus.Pending,
+            OfferedAt = now,
+            ExpiresAt = now.AddHours(AuctionRules.WinnerOfferWindowHours),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        if (existing is null)
+            _dbContext.AuctionWinnerOffers.Add(offer);
+        else
+        {
+            offer.Status = AuctionWinnerOfferStatus.Pending;
+            offer.OfferedAt = now;
+            offer.ExpiresAt = now.AddHours(AuctionRules.WinnerOfferWindowHours);
+            offer.UpdatedAt = now;
+        }
+        return offer;
     }
 
     /// <summary>Băm nội dung yêu cầu phản hồi lời mời người về nhì để kiểm tra Idempotency-Key.</summary>

@@ -63,7 +63,7 @@ public static class NotificationPayloads
     public static Guid BuyerBelowReservePendingId(BuyerBelowReservePendingNotification n) => DeterministicGuid($"auction-buyer-below-reserve-pending:{n.AuctionId:N}:{n.BuyerUserId:N}");
     public static Guid BuyerBelowReserveRejectedId(BuyerBelowReserveRejectedNotification n) => DeterministicGuid($"auction-buyer-below-reserve-rejected:{n.AuctionId:N}:{n.BuyerUserId:N}:{n.RejectedAt:O}");
     public static Guid LoserId(Guid auctionId, Guid loserUserId) => DeterministicGuid($"auction-loser:{auctionId:N}:{loserUserId:N}");
-    public static Guid RunnerUpDepositHeldId(RunnerUpDepositHeldNotification n) => DeterministicGuid($"auction-runner-up-held:{n.AuctionId:N}:{n.RunnerUpUserId:N}");
+    public static Guid RunnerUpDepositHeldId(RunnerUpDepositHeldNotification n) => DeterministicGuid($"auction-runner-up-{(n.SellerClosed ? "closed" : "held")}:{n.AuctionId:N}:{n.RunnerUpUserId:N}");
 
     // ------------------------------------------------------------------ bodies
 
@@ -412,15 +412,17 @@ public static class NotificationPayloads
         {
             sourceEventId = RunnerUpDepositHeldId(n),
             userId = n.RunnerUpUserId,
-            title = "Bạn đang xếp Hạng 2 — Cọc tạm giữ dự phòng 24h",
-            body = $"Rất tiếc bạn chưa thắng phiên \"{title}\" (xếp Hạng 2). Tiền cọc của bạn tạm thời được giữ lại trong 24 giờ dự phòng: nếu người thắng không thanh toán, bạn sẽ được mời mua lại với mức giá bạn đã đặt.",
+            title = n.SellerClosed ? "Người bán đã tắt chuyển lượt" : "Bạn về nhì trong phiên đấu giá",
+            body = n.SellerClosed
+                ? $"Người bán đã chọn kết thúc phiên \"{title}\" nếu người thắng không thanh toán. Cọc của bạn được hoàn lại."
+                : $"Bạn về nhì trong phiên \"{title}\". Cọc của bạn được giữ trong thời gian người thắng thanh toán để bảo lưu cơ hội mua theo giá bạn đã đặt. Nếu người thắng không thanh toán và phiên được chuyển lượt, bạn sẽ nhận lời mời để quyết định có mua hay không.",
             notificationType = "AuctionDeposit",
             payload = JsonSerializer.Serialize(new
             {
                 type = "AuctionDeposit",
                 auctionId = n.AuctionId,
                 audience = "buyer",
-                status = "OnHold"
+                status = n.SellerClosed ? "SellerClosed" : "OnHold"
             }, Json)
         };
     }
