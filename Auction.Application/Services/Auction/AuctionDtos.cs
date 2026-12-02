@@ -32,6 +32,21 @@ public sealed record SellerAuctionStatisticsDto(
     int TotalAuctions = 0,
     int RunningAuctions = 0);
 
+public sealed record SellerAuctionHistoryItemDto(
+    Guid AuctionId,
+    Guid ProductId,
+    Guid? SkuId,
+    string? Title,
+    string? MainImageUrl,
+    AuctionStatus Status,
+    decimal StartPriceAmount,
+    decimal? FinalPriceAmount,
+    int BidCount,
+    DateTimeOffset ScheduledStartAt,
+    DateTimeOffset? EndedAt,
+    DateTimeOffset CompletedAt,
+    string? FailureReason);
+
 public sealed record AuctionImageDto(string Url, bool IsPrimary);
 
 public sealed record AuctionDetailDto(

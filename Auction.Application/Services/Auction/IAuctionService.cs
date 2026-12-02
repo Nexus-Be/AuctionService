@@ -35,6 +35,10 @@ public interface IAuctionService
     /// <summary>Lấy số liệu thống kê các phiên thành công và thất bại của seller.</summary>
     Task<SellerAuctionStatisticsDto> GetSellerAuctionStatisticsAsync(Guid sellerId, CancellationToken cancellationToken = default);
 
+    /// <summary>Lấy danh sách các phiên đã hoàn tất (Settled / Failed) của một seller để hiển thị công khai kèm lý do thất bại nếu có.</summary>
+    Task<PagedData<SellerAuctionHistoryItemDto>> GetSellerAuctionHistoryAsync(
+        Guid sellerId, int page = 1, int pageSize = 20, string? outcome = null, CancellationToken cancellationToken = default);
+
     /// <summary>Lấy lịch sử đổi trạng thái của một phiên (mới nhất trước). Chỉ seller sở hữu phiên hoặc admin/staff được xem.</summary>
     Task<PagedData<AuctionStatusHistoryDto>> GetStatusHistoryAsync(ActorContext actor, bool isPrivileged, Guid auctionId, int page = 1, int pageSize = 20, CancellationToken cancellationToken = default);
 

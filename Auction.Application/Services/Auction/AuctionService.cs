@@ -25,6 +25,7 @@ public sealed partial class AuctionService : IAuctionService
 {
     private const int MaxReasonLength = 1000;
     private const int MaxTitleLength = 500;
+    private const int MinSellerReputationToCreate = 60;
     private const string PolicyConfigKey = "DEFAULT_AUCTION_POLICY";
     private static readonly TimeSpan SettlementIdempotencyLifetime = TimeSpan.FromDays(7);
     private static readonly TimeSpan WinnerPaymentWindow = TimeSpan.FromHours(24);
@@ -1522,17 +1523,22 @@ public sealed partial class AuctionService : IAuctionService
     {
         var check = await _users.CheckSellerReputationAsync(sellerId, cancellationToken);
         var sellerScore = check.CurrentScore ?? 0;
-        var minRequired = check.MinRequiredScore ?? 50;
+        var minRequired = Math.Max(check.MinRequiredScore ?? 0, MinSellerReputationToCreate);
         var missing = Math.Max(0, minRequired - sellerScore);
+        var belowMinScore = check.CurrentScore is { } current && current < minRequired;
+        var isEligible = check.Allowed && !belowMinScore;
+        var failureReason = check.FailureReason;
+        if (string.IsNullOrWhiteSpace(failureReason) && belowMinScore)
+            failureReason = $"Seller reputation score must be at least {minRequired} to create an auction.";
 
         return new SellerAuctionPreflightResponse(
             SellerId: sellerId,
             SellerScore: sellerScore,
             MinReputationToCreate: minRequired,
             MissingReputationPoints: missing,
-            IsReputationEligible: check.Allowed,
+            IsReputationEligible: isEligible,
             IsApprovedSeller: check.IsApprovedSeller,
-            ReputationFailureReason: check.FailureReason);
+            ReputationFailureReason: failureReason);
     }
 
     private async Task EnsureSellerCanSetReservePriceAsync(
@@ -1580,6 +1586,94 @@ public sealed partial class AuctionService : IAuctionService
             successRate,
             counts.Values.Sum(),
             counts.GetValueOrDefault(AuctionStatus.Running));
+    }
+
+    /// <summary>Lấy danh sách các phiên đã kết thúc (Settled / Failed) của một seller để buyer xem từng phiên và lý do thất bại nếu có.</summary>
+    public async Task<PagedData<SellerAuctionHistoryItemDto>> GetSellerAuctionHistoryAsync(
+        Guid sellerId, int page = 1, int pageSize = 20, string? outcome = null, CancellationToken cancellationToken = default)
+    {
+        var (safePage, safePageSize) = PaginationConstants.Normalize(page, pageSize);
+
+        AuctionStatus? outcomeFilter = null;
+        if (!string.IsNullOrWhiteSpace(outcome))
+        {
+            var trimmed = outcome.Trim();
+            if (!int.TryParse(trimmed, out _)
+                && Enum.TryParse<AuctionStatus>(trimmed, ignoreCase: true, out var parsed)
+                && parsed is AuctionStatus.Settled or AuctionStatus.Failed)
+            {
+                outcomeFilter = parsed;
+            }
+            else
+            {
+                throw Invalid("VAL_INVALID_STATUS", "Outcome must be Settled or Failed.");
+            }
+        }
+
+        var query = _dbContext.Auctions
+            .AsNoTracking()
+            .Where(a =>
+                a.SellerId == sellerId &&
+                !a.IsDeleted &&
+                a.AuctionState != null &&
+                !a.AuctionState.IsDeleted &&
+                (outcomeFilter.HasValue
+                    ? a.AuctionState.Status == outcomeFilter.Value
+                    : (a.AuctionState.Status == AuctionStatus.Settled || a.AuctionState.Status == AuctionStatus.Failed)));
+
+        var totalCount = await query.CountAsync(cancellationToken);
+
+        var rows = await query
+            .OrderByDescending(a => a.AuctionState!.UpdatedAt)
+            .ThenBy(a => a.Id)
+            .Skip((safePage - 1) * safePageSize)
+            .Take(safePageSize)
+            .Select(a => new
+            {
+                a.Id,
+                a.ProductId,
+                a.SkuId,
+                a.SnapshotProductTitle,
+                Status = a.AuctionState!.Status,
+                a.StartPriceAmount,
+                FinalPriceAmount = a.AuctionResult != null && !a.AuctionResult.IsDeleted
+                    ? a.AuctionResult.FinalPriceAmount
+                    : a.AuctionState.CurrentPriceAmount,
+                a.AuctionState.BidCount,
+                a.ScheduledStartAt,
+                a.AuctionState.EndedAt,
+                CompletedAt = a.AuctionState.UpdatedAt,
+                FailureReason = a.AuctionState.Status == AuctionStatus.Failed
+                    ? _dbContext.AuctionStatusHistories
+                        .Where(h => h.AuctionId == a.Id && !h.IsDeleted && h.ToStatus == AuctionStatus.Failed)
+                        .OrderByDescending(h => h.ChangedAt)
+                        .ThenByDescending(h => h.Id)
+                        .Select(h => h.Reason)
+                        .FirstOrDefault()
+                    : null
+            })
+            .ToListAsync(cancellationToken);
+
+        var images = await TryGetMainImagesAsync(
+            rows.Where(r => r.SkuId.HasValue).Select(r => r.SkuId!.Value).Distinct().ToList(),
+            cancellationToken);
+
+        var items = rows.Select(r => new SellerAuctionHistoryItemDto(
+            r.Id,
+            r.ProductId,
+            r.SkuId,
+            r.SnapshotProductTitle,
+            r.SkuId is { } skuId && images.TryGetValue(skuId, out var imageUrl) ? imageUrl : null,
+            r.Status,
+            r.StartPriceAmount,
+            r.FinalPriceAmount,
+            r.BidCount,
+            r.ScheduledStartAt,
+            r.EndedAt,
+            r.CompletedAt,
+            r.FailureReason)).ToList();
+
+        return new PagedData<SellerAuctionHistoryItemDto>(items, PaginationMetadata.Create(safePage, safePageSize, totalCount));
     }
 
     /// <summary>
@@ -4285,7 +4379,16 @@ public sealed partial class AuctionService : IAuctionService
     {
         var check = await _users.CheckSellerReputationAsync(sellerId, cancellationToken);
         if (check.Allowed && check.IsApprovedSeller)
+        {
+            if (check.CurrentScore is { } score && score < MinSellerReputationToCreate)
+            {
+                throw new DomainException(
+                    "SELLER_REPUTATION_TOO_LOW",
+                    $"Seller reputation score must be at least {MinSellerReputationToCreate} to create an auction.",
+                    403);
+            }
             return;
+        }
 
         // The seller is not approved: User sends no specific code for this case.
         if (!check.IsApprovedSeller && string.IsNullOrWhiteSpace(check.FailureReason))

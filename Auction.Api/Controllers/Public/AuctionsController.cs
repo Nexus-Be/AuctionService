@@ -232,6 +232,23 @@ public class AuctionsController : ControllerBase
         return Ok(result);
     }
 
+    /// <summary>Gets paginated completed auctions (Settled / Failed) for a seller profile, including failure reason when Failed.</summary>
+    [HttpGet("~/api/v1/sellers/{sellerId:guid}/auction-history")]
+    [ProducesResponseType(typeof(PagedData<SellerAuctionHistoryItemDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetSellerAuctionHistory(
+        [FromRoute] Guid sellerId,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        [FromQuery] string? outcome = null,
+        CancellationToken ct = default)
+    {
+        if (sellerId == Guid.Empty)
+            return this.BadRequestError("VAL_INVALID_INPUT", "Seller ID is required.");
+
+        var result = await _auctionService.GetSellerAuctionHistoryAsync(sellerId, page, pageSize, outcome, ct);
+        return Ok(result);
+    }
+
     /// <summary>Bidder được mời chấp nhận trở thành người thắng thay người thắng trước. Chỉ đúng bidder được mời mới gọi được.</summary>
     [HttpPost("{auctionId:guid}/winner-offers/{offerId:guid}/accept")]
     [ProducesResponseType(typeof(WinnerOfferResponse), StatusCodes.Status200OK)]
