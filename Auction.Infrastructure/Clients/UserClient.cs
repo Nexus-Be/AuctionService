@@ -62,7 +62,7 @@ public sealed class UserClient : IUserClient
         if (_options.BypassUserCheck)
         {
             _logger.LogWarning("BypassUserCheck is on: the seller check was skipped for user {UserId}.", userId);
-            return new UserReputationCheck(userId, true, true, "Active", null);
+            return new UserReputationCheck(userId, true, true, "Active", null, 50, 50);
         }
 
         var payload = await PostAsync(CheckReputationPath, new CheckReputationQuery("SELL", userId), _defaultTimeout, cancellationToken);
@@ -70,13 +70,15 @@ public sealed class UserClient : IUserClient
         var allowed = RequireBool(payload, "allowed");
         var approved = RequireBool(payload, "isApprovedSeller");
         var reason = OptionalString(payload, "failureReason");
+        var currentScore = OptionalInt(payload, "currentScore");
+        var minRequiredScore = OptionalInt(payload, "minRequiredScore");
         EnsureSameUser(payload, userId);
 
         // Contradictions mean the answer cannot be trusted.
         if (allowed && (!approved || !string.IsNullOrWhiteSpace(reason)))
             throw InvalidResponse("allowed is true but the seller is not approved or a failure reason is present");
 
-        return new UserReputationCheck(userId, allowed, approved, OptionalString(payload, "userStatus"), reason);
+        return new UserReputationCheck(userId, allowed, approved, OptionalString(payload, "userStatus"), reason, currentScore, minRequiredScore);
     }
 
     public async Task<UserBidEligibility> VerifyBidEligibilityAsync(Guid userId, CancellationToken cancellationToken = default)

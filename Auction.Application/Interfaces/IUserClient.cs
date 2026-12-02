@@ -50,7 +50,9 @@ public sealed record UserReputationCheck(
     bool Allowed,
     bool IsApprovedSeller,
     string? UserStatus,
-    string? FailureReason);
+    string? FailureReason,
+    int? CurrentScore = null,
+    int? MinRequiredScore = null);
 
 public sealed record UserBidEligibility(Guid UserId, bool Eligible, string? FailureReason);
 

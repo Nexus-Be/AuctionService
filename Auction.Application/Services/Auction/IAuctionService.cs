@@ -157,6 +157,9 @@ public interface IAuctionService
     Task<SellerReserveStatusResponse> GetSellerReserveStatusAsync(
         Guid sellerId, CancellationToken cancellationToken = default);
 
+    Task<SellerAuctionPreflightResponse> GetSellerPreflightAsync(
+        Guid sellerId, CancellationToken cancellationToken = default);
+
     /// <summary>Chỉ Admin, và chỉ khi cổng AdminTimeControls mở (môi trường thử): cập nhật thời gian bắt đầu/kết thúc phiên đấu giá (tua nhanh để test gia hạn hoặc chốt phiên).</summary>
     Task<AdminAuctionScheduleUpdatedResponse> AdminUpdateScheduleAsync(
         ActorContext actor, Guid auctionId, AdminUpdateAuctionScheduleRequest request, CancellationToken cancellationToken = default);

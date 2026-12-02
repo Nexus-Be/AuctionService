@@ -1512,6 +1512,24 @@ public sealed partial class AuctionService : IAuctionService
             isRestricted ? penalty!.ReserveRestrictedUntil : null);
     }
 
+    public async Task<SellerAuctionPreflightResponse> GetSellerPreflightAsync(
+        Guid sellerId, CancellationToken cancellationToken = default)
+    {
+        var check = await _users.CheckSellerReputationAsync(sellerId, cancellationToken);
+        var sellerScore = check.CurrentScore ?? 0;
+        var minRequired = check.MinRequiredScore ?? 50;
+        var missing = Math.Max(0, minRequired - sellerScore);
+
+        return new SellerAuctionPreflightResponse(
+            SellerId: sellerId,
+            SellerScore: sellerScore,
+            MinReputationToCreate: minRequired,
+            MissingReputationPoints: missing,
+            IsReputationEligible: check.Allowed,
+            IsApprovedSeller: check.IsApprovedSeller,
+            ReputationFailureReason: check.FailureReason);
+    }
+
     private async Task EnsureSellerCanSetReservePriceAsync(
         Guid sellerId, decimal? reservePriceAmount, DateTimeOffset now, CancellationToken cancellationToken)
     {

@@ -699,5 +699,17 @@ public class AuctionsController : ControllerBase
         return Ok(result);
     }
 
+    /// <summary>Returns the seller's reputation readiness and minimum threshold required before creating an auction.</summary>
+    [HttpGet("seller-preflight")]
+    [ProducesResponseType(typeof(SellerAuctionPreflightResponse), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetSellerPreflight(CancellationToken ct)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult)) return errorResult;
+        if (!this.EnsureRole("seller", out var roleError)) return roleError;
+
+        var result = await _auctionService.GetSellerPreflightAsync(userId, ct);
+        return Ok(result);
+    }
+
     private ActorContext CreateActor(Guid userId) => new(userId, this.GetTraceId(), this.GetClientIp());
 }

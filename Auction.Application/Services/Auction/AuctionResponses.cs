@@ -87,6 +87,15 @@ public sealed record SellerReserveStatusResponse(
     bool IsReserveRestricted,
     DateTimeOffset? ReserveRestrictedUntil);
 
+public sealed record SellerAuctionPreflightResponse(
+    Guid SellerId,
+    int SellerScore,
+    int MinReputationToCreate,
+    int MissingReputationPoints,
+    bool IsReputationEligible,
+    bool IsApprovedSeller,
+    string? ReputationFailureReason);
+
 /// <summary>Phản hồi sau khi AuctionService xử lý kết quả thanh toán từ Commerce.</summary>
 public sealed record SettlementPaymentStatusResponse(
     Guid AuctionId,
