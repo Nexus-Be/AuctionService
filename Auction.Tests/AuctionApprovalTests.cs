@@ -28,14 +28,14 @@ public class AuctionApprovalTests
     }
 
     private static (AuctionService Service, AppDbContext Db, Mock<ICatalogSync> CatalogSync) CreateSut(
-        DateTimeOffset now, DbContextOptions<AppDbContext>? options = null)
+        DateTimeOffset now, DbContextOptions<AppDbContext>? options = null, Mock<ICatalogClient>? catalog = null)
     {
         options ??= new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"auction-approval-{Guid.NewGuid()}")
             .Options;
         var db = new AppDbContext(options);
 
-        var catalog = new Mock<ICatalogClient>();
+        catalog ??= new Mock<ICatalogClient>();
         var users = new Mock<IUserClient>();
         users.Setup(client => client.GetPublicInfosAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyCollection<Guid> ids, CancellationToken _) =>
@@ -258,6 +258,71 @@ public class AuctionApprovalTests
                 Amount = amount, PlacedAt = at, IsInvalidated = invalidated
             });
             return id;
+        }
+    }
+
+    [Fact]
+    public async Task PublicList_AppliesCategoriesBeforeCountingAndPaging()
+    {
+        var now = new DateTimeOffset(2026, 11, 27, 10, 0, 0, TimeSpan.Zero);
+        var catalog = new Mock<ICatalogClient>();
+        var (service, db, _) = CreateSut(now, catalog: catalog);
+        await using var _db = db;
+        var seller = Guid.NewGuid();
+        var matched = await SeedPendingAuctionAsync(db, seller, now, now.AddHours(1), now);
+        var excluded = await SeedPendingAuctionAsync(db, seller, now.AddMinutes(1), now.AddHours(1), now);
+        matched.AuctionState!.Status = AuctionStatus.Running;
+        excluded.AuctionState!.Status = AuctionStatus.Running;
+        await db.SaveChangesAsync();
+        var categories = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        catalog.Setup(client => client.MatchAuctionCategoriesAsync(
+                It.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 2),
+                It.Is<IReadOnlyCollection<Guid>>(ids => ids.SequenceEqual(categories)),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { matched.ProductId });
+
+        var page = await service.ListActiveAuctionsAsync(1, 1, new AuctionListFilter(Keyword: "watch", CategoryIds: categories));
+
+        page.Pagination.TotalCount.Should().Be(1);
+        page.Items.Should().ContainSingle().Which.AuctionId.Should().Be(matched.Id);
+    }
+
+    [Fact]
+    public async Task SellerStatistics_MatchThePublicShopListAndStatusFilters()
+    {
+        var now = new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
+        var (service, db, _) = CreateSut(now);
+        await using var cleanup = db;
+        var seller = Guid.NewGuid();
+        var statuses = new[] { AuctionStatus.Running, AuctionStatus.Settled, AuctionStatus.Failed,
+            AuctionStatus.Scheduled, AuctionStatus.Cancelled, AuctionStatus.Draft, AuctionStatus.PendingApproval };
+
+        foreach (var status in statuses)
+        {
+            var auction = await SeedPendingAuctionAsync(db, seller, now, now.AddHours(1), now);
+            auction.AuctionState!.Status = status;
+        }
+        var deleted = await SeedPendingAuctionAsync(db, seller, now, now.AddHours(1), now);
+        deleted.AuctionState!.Status = AuctionStatus.Running;
+        deleted.AuctionState.IsDeleted = true;
+        var anotherSeller = await SeedPendingAuctionAsync(db, Guid.NewGuid(), now, now.AddHours(1), now);
+        anotherSeller.AuctionState!.Status = AuctionStatus.Running;
+        await db.SaveChangesAsync();
+
+        var stats = await service.GetSellerAuctionStatisticsAsync(seller);
+        stats.TotalAuctions.Should().Be(5);
+        stats.RunningAuctions.Should().Be(1);
+        stats.SuccessfulAuctions.Should().Be(1);
+        stats.FailedAuctions.Should().Be(1);
+        stats.SuccessRate.Should().Be(50m);
+
+        var all = await service.ListActiveAuctionsAsync(1, 20, new AuctionListFilter(SellerId: seller));
+        all.Pagination.TotalCount.Should().Be(stats.TotalAuctions);
+        all.Items.Should().OnlyContain(item => item.SellerId == seller);
+        foreach (var status in new[] { AuctionStatus.Running, AuctionStatus.Settled, AuctionStatus.Failed })
+        {
+            var list = await service.ListActiveAuctionsAsync(1, 20, new AuctionListFilter(Status: status.ToString(), SellerId: seller));
+            list.Items.Should().ContainSingle().Which.Status.Should().Be(status);
         }
     }
 

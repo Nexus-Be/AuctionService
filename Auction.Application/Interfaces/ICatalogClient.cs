@@ -19,6 +19,9 @@ public interface ICatalogClient
     Task<IReadOnlyList<CatalogVariantInfo>> GetVariantsAsync(
         IReadOnlyCollection<Guid> variantIds, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<Guid>> MatchAuctionCategoriesAsync(IReadOnlyCollection<Guid> productIds,
+        IReadOnlyCollection<Guid> categoryIds, CancellationToken cancellationToken = default);
+
     /// <summary>Gets the display data of a product. Returns null when the product does not exist.</summary>
     Task<CatalogProductDetail?> GetProductAsync(Guid productId, CancellationToken cancellationToken = default);
 

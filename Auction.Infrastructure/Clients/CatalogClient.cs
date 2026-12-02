@@ -68,6 +68,26 @@ public sealed class CatalogClient : ICatalogClient
         return result;
     }
 
+    public async Task<IReadOnlyList<Guid>> MatchAuctionCategoriesAsync(
+        IReadOnlyCollection<Guid> productIds, IReadOnlyCollection<Guid> categoryIds, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var body = new AuctionCategoryQuery(productIds, categoryIds);
+            using var content = new StringContent(JsonSerializer.Serialize(body, JsonOptions), Encoding.UTF8, "application/json");
+            using var response = await _http.PostAsync("/api/v1/products/auction-category-matches", content, cancellationToken);
+            var matches = await ReadAsync<AuctionCategoryMatches>(response, cancellationToken);
+            if (matches.ProductIds is null || matches.ProductIds.Any(id => !productIds.Contains(id)))
+                throw InvalidResponse("an invalid batch of category matches");
+
+            return matches.ProductIds;
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, cancellationToken))
+        {
+            throw Unavailable(ex);
+        }
+    }
+
     public async Task<CatalogProductDetail?> GetProductAsync(Guid productId, CancellationToken cancellationToken = default)
     {
         try
@@ -379,6 +399,8 @@ public sealed class CatalogClient : ICatalogClient
 
     private sealed record Envelope<T>(bool Success, T? Data);
 
+    private sealed record AuctionCategoryQuery(IReadOnlyCollection<Guid> ProductIds, IReadOnlyCollection<Guid> CategoryIds);
+    private sealed record AuctionCategoryMatches(List<Guid>? ProductIds);
     private sealed record ItemsData<T>(List<T>? Items);
 
     private sealed record CheckItem(

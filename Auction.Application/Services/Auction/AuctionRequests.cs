@@ -1,6 +1,7 @@
 namespace Auction.Application.Services.Auction;
 
 using System;
+using System.Collections.Generic;
 using global::Auction.Domain.Enums;
 
 // The start price and the schedule are always chosen by the seller. Fields are nullable so that a missing value
@@ -93,7 +94,8 @@ public sealed record AuctionListFilter(
     decimal? MinPrice = null,
     decimal? MaxPrice = null,
     int? EndingWithinMinutes = null,
-    string? SortBy = null);
+    string? SortBy = null,
+    IReadOnlyList<Guid>? CategoryIds = null);
 
 public sealed record InvalidateBidRequest(string? Reason = null);
 

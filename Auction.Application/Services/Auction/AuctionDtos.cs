@@ -28,7 +28,9 @@ public sealed record SellerAuctionStatisticsDto(
     int SuccessfulAuctions,
     int FailedAuctions,
     int CompletedAuctions,
-    decimal? SuccessRate);
+    decimal? SuccessRate,
+    int TotalAuctions = 0,
+    int RunningAuctions = 0);
 
 public sealed record AuctionImageDto(string Url, bool IsPrimary);
 

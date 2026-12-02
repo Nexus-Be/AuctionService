@@ -9,7 +9,8 @@
 ## 1. DANH MỤC ENDPOINTS RESTFUL CHÍNH THỨC
 
 ### 1.1. Phiên đấu giá (`AuctionsController` — `/api/v1/auctions`)
-* `GET /api/v1/auctions`: Danh sách phiên đấu giá đang hoạt động có phân trang (`page`, `pageSize`).
+* `GET /api/v1/auctions`: Danh sách phiên đấu giá phân trang bằng `page`, `pageSize`, có `keyword`, `status`, `sortBy` và tham số `categoryIds` lặp lại. Catalog đối chiếu danh mục của sản phẩm trước khi Auction đếm và phân trang.
+* `GET /api/v1/sellers/{sellerId}/auction-statistics`: Tổng số phiên công khai, số đang diễn ra, thành công và không thành công của gian hàng. Cùng phạm vi hiển thị với danh sách phiên theo `sellerId`.
 * `GET /api/v1/auctions/{id}`: Tra cứu chi tiết phiên đấu giá theo mã định danh `id` (GUID).
 
 * `GET /api/v1/auctions/{id}/result`: Kết quả và trạng thái cọc riêng của người gọi.

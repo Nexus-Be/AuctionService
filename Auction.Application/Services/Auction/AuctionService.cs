@@ -1558,14 +1558,9 @@ public sealed partial class AuctionService : IAuctionService
     public async Task<SellerAuctionStatisticsDto> GetSellerAuctionStatisticsAsync(
         Guid sellerId, CancellationToken cancellationToken = default)
     {
-        var counts = await _dbContext.Auctions
-            .AsNoTracking()
-            .Where(a =>
-                a.SellerId == sellerId &&
-                !a.IsDeleted &&
-                a.AuctionState != null &&
-                !a.AuctionState.IsDeleted &&
-                (a.AuctionState.Status == AuctionStatus.Settled || a.AuctionState.Status == AuctionStatus.Failed))
+        var counts = await VisibleShopAuctions(_dbContext.Auctions
+                .AsNoTracking()
+                .Where(a => a.SellerId == sellerId && !a.IsDeleted))
             .GroupBy(a => a.AuctionState!.Status)
             .Select(g => new { Status = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.Status, x => x.Count, cancellationToken);
@@ -1582,7 +1577,9 @@ public sealed partial class AuctionService : IAuctionService
             successfulAuctions,
             failedAuctions,
             completedAuctions,
-            successRate);
+            successRate,
+            counts.Values.Sum(),
+            counts.GetValueOrDefault(AuctionStatus.Running));
     }
 
     /// <summary>
@@ -2795,7 +2792,11 @@ public sealed partial class AuctionService : IAuctionService
             query = query.Where(a => a.ProductId == productId);
 
         if (excludePendingApproval)
-            query = query.Where(a => a.AuctionState!.Status != AuctionStatus.PendingApproval);
+        {
+            query = listFilter.SellerId is { } shopId && shopId != Guid.Empty
+                ? VisibleShopAuctions(query)
+                : query.Where(a => a.AuctionState!.Status != AuctionStatus.PendingApproval);
+        }
 
         if (statusFilter is { } filter)
             query = query.Where(a => a.AuctionState!.Status == filter);
@@ -2819,6 +2820,16 @@ public sealed partial class AuctionService : IAuctionService
             query = query.Where(a => a.AuctionState!.Status == AuctionStatus.Running
                 && a.AuctionState.ScheduledEndAt > now
                 && a.AuctionState.ScheduledEndAt <= cutoff);
+        }
+
+        if (listFilter.CategoryIds is { Count: > 0 } categoryFilter)
+        {
+            var categoryIds = categoryFilter.Distinct().ToArray();
+            if (categoryIds.Length > 1000 || categoryIds.Contains(Guid.Empty))
+                throw Invalid("VAL_INVALID_CATEGORY_FILTER", "Provide up to 1000 valid category IDs.");
+
+            var matchingProducts = await MatchCategoryProductsAsync(query, categoryIds, cancellationToken);
+            query = query.Where(auction => matchingProducts.Contains(auction.ProductId));
         }
 
         var totalCount = await query.CountAsync(cancellationToken);
@@ -2872,6 +2883,28 @@ public sealed partial class AuctionService : IAuctionService
             .ToList();
 
         return new PagedData<AuctionSummaryDto>(items, PaginationMetadata.Create(safePage, safePageSize, totalCount));
+    }
+
+    private static IQueryable<AuctionEntity> VisibleShopAuctions(IQueryable<AuctionEntity> query) =>
+        query.Where(auction => auction.AuctionState != null && !auction.AuctionState.IsDeleted &&
+            auction.AuctionState.Status != AuctionStatus.Draft &&
+            auction.AuctionState.Status != AuctionStatus.PendingApproval);
+
+    private async Task<Guid[]> MatchCategoryProductsAsync(
+        IQueryable<AuctionEntity> auctions, Guid[] categoryIds, CancellationToken cancellationToken)
+    {
+        const int batchSize = 100;
+        var candidates = auctions.Select(auction => auction.ProductId).Distinct().OrderBy(id => id);
+        var matchingIds = new List<Guid>();
+        for (var offset = 0; ; offset += batchSize)
+        {
+            var batch = await candidates.Skip(offset).Take(batchSize).ToArrayAsync(cancellationToken);
+            if (batch.Length == 0) break;
+
+            matchingIds.AddRange(await _catalog.MatchAuctionCategoriesAsync(batch, categoryIds, cancellationToken));
+            if (batch.Length < batchSize) break;
+        }
+        return matchingIds.ToArray();
     }
 
     /// <summary>

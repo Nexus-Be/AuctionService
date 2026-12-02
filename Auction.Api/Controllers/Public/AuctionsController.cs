@@ -36,9 +36,10 @@ public class AuctionsController : ControllerBase
         [FromQuery] decimal? maxPrice = null,
         [FromQuery] int? endingWithinMinutes = null,
         [FromQuery] string? sortBy = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] Guid[]? categoryIds = null)
     {
-        var filter = new AuctionListFilter(status, keyword, sellerId, productId, minPrice, maxPrice, endingWithinMinutes, sortBy);
+        var filter = new AuctionListFilter(status, keyword, sellerId, productId, minPrice, maxPrice, endingWithinMinutes, sortBy, categoryIds);
         var auctions = await _auctionService.ListActiveAuctionsAsync(page, pageSize, filter, ct);
         return Ok(auctions);
     }

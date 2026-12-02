@@ -38,6 +38,8 @@ Không có request body hoặc query parameter.
 - **Mã HTTP thành công:** `200 OK`
 
 ### Quy tắc nghiệp vụ
+- `totalAuctions` đếm toàn bộ phiên của seller hiển thị trên danh sách công khai. Bỏ qua phiên nháp, chờ duyệt và bản ghi đã xóa mềm.
+- `runningAuctions` đếm các phiên có trạng thái `Running`.
 - `successfulAuctions` là số auction có `AuctionStatus.Settled`.
 - `failedAuctions` là số auction có `AuctionStatus.Failed`.
 - `completedAuctions = successfulAuctions + failedAuctions`.
@@ -53,7 +55,9 @@ Không có request body hoặc query parameter.
   "successfulAuctions": 28,
   "failedAuctions": 9,
   "completedAuctions": 37,
-  "successRate": 75.68
+  "successRate": 75.68,
+  "totalAuctions": 52,
+  "runningAuctions": 3
 }
 ```
 
@@ -71,7 +75,7 @@ Không có request body hoặc query parameter.
 ### 5.1 Các bước thực thi nghiệp vụ
 1. Validate `sellerId` tại controller boundary.
 2. Truy vấn `Auctions` bằng `AsNoTracking()`, lọc `SellerId` và `IsDeleted`.
-3. Group/count theo `AuctionState.Status` trong SQL, chỉ lấy `Settled` và `Failed`.
+3. Group/count theo `AuctionState.Status` trong SQL với cùng điều kiện hiển thị của danh sách phiên công khai theo seller.
 4. Tính `completedAuctions` và `successRate` trong Application service.
 5. Trả về `SellerAuctionStatisticsDto` thuần.
 
